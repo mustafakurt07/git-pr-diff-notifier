@@ -1,3 +1,11 @@
+def _contents(change):
+    return [line.content for line in change.lines]
+
+
+def _kinds(change):
+    return [line.kind for line in change.lines]
+
+
 def test_added_line_is_rendered_with_new_line_number(git_repo, notifier):
     git_repo.write("app.toml", "name = \"demo\"\n")
     git_repo.commit_all("add toml", "Base Author", "base@example.com")
@@ -8,9 +16,11 @@ def test_added_line_is_rendered_with_new_line_number(git_repo, notifier):
 
     changes = notifier.get_changed_lines("app.toml", "development", commit)
 
-    assert "🟢 Line 2 Added by Feature Author:" in changes
-    assert "version = 2" in changes
-    assert "Deleted by" not in changes
+    assert changes.lines[0].kind == "added"
+    assert changes.lines[0].line_number == 2
+    assert changes.lines[0].author == "Feature Author"
+    assert changes.lines[0].content == "version = 2"
+    assert "deleted" not in _kinds(changes)
 
 
 def test_deleted_line_is_rendered_with_old_line_number(git_repo, notifier):
@@ -23,8 +33,9 @@ def test_deleted_line_is_rendered_with_old_line_number(git_repo, notifier):
 
     changes = notifier.get_changed_lines("app.toml", "development", commit)
 
-    assert "🔴 Line 2 Deleted by" in changes
-    assert "remove = true" in changes
+    assert changes.lines[0].kind == "deleted"
+    assert changes.lines[0].line_number == 2
+    assert changes.lines[0].content == "remove = true"
 
 
 def test_new_file_lists_each_added_line(git_repo, notifier):
@@ -34,10 +45,9 @@ def test_new_file_lists_each_added_line(git_repo, notifier):
 
     changes = notifier.get_changed_lines("fresh.toml", "development", commit)
 
-    assert "🟢 Line 1 Added by Feature Author:" in changes
-    assert "one = 1" in changes
-    assert "🟢 Line 2 Added by Feature Author:" in changes
-    assert "two = 2" in changes
+    assert [line.line_number for line in changes.lines] == [1, 2]
+    assert _contents(changes) == ["one = 1", "two = 2"]
+    assert all(line.author == "Feature Author" for line in changes.lines)
 
 
 def test_unchanged_file_returns_none(git_repo, notifier):
@@ -59,11 +69,9 @@ def test_replacement_emits_delete_then_add(git_repo, notifier):
 
     changes = notifier.get_changed_lines("app.toml", "development", commit)
 
-    deleted_at = changes.index("🔴 Line 1 Deleted by")
-    added_at = changes.index("🟢 Line 1 Added by Feature Author:")
-    assert deleted_at < added_at
-    assert "name = \"old\"" in changes
-    assert "name = \"new\"" in changes
+    assert _kinds(changes) == ["deleted", "added"]
+    assert _contents(changes) == ['name = "old"', 'name = "new"']
+    assert changes.lines[1].author == "Feature Author"
 
 
 def test_multiple_hunks_keep_independent_line_numbers(git_repo, notifier):
@@ -75,13 +83,11 @@ def test_multiple_hunks_keep_independent_line_numbers(git_repo, notifier):
     commit = git_repo.commit_all("edit first and last", "Feature Author", "feature@example.com")
 
     changes = notifier.get_changed_lines("app.toml", "development", commit)
+    added = [line for line in changes.lines if line.kind == "added"]
 
-    assert "Line 1 Deleted by" in changes
-    assert "Line 1 Added by Feature Author:" in changes
-    assert "a = 10" in changes
-    assert "Line 4 Deleted by" in changes
-    assert "Line 4 Added by Feature Author:" in changes
-    assert "d = 40" in changes
+    assert any(line.line_number == 1 and line.content == "a = 10" for line in added)
+    assert any(line.line_number == 4 and line.content == "d = 40" for line in added)
+    assert all(line.author == "Feature Author" for line in added)
 
 
 def test_invalid_commit_returns_diff_failed(git_repo, notifier):
@@ -93,7 +99,7 @@ def test_invalid_commit_returns_diff_failed(git_repo, notifier):
     assert changes == "Diff failed"
 
 
-def test_html_special_characters_are_emitted_without_escaping(git_repo, notifier):
+def test_html_special_characters_remain_raw_in_analysis(git_repo, notifier):
     git_repo.write("app.toml", "name = \"demo\"\n")
     git_repo.commit_all("add toml", "Base Author", "base@example.com")
 
@@ -103,8 +109,8 @@ def test_html_special_characters_are_emitted_without_escaping(git_repo, notifier
 
     changes = notifier.get_changed_lines("app.toml", "development", commit)
 
-    assert "<script>alert(1)</script>" in changes
-    assert "&lt;script&gt;" not in changes
+    assert any("<script>alert(1)</script>" in line.content for line in changes.lines)
+    assert all("&lt;script&gt;" not in line.content for line in changes.lines)
 
 
 def test_rename_diff_against_base_treats_destination_as_new_file(git_repo, notifier):
@@ -117,5 +123,6 @@ def test_rename_diff_against_base_treats_destination_as_new_file(git_repo, notif
 
     changes = notifier.get_changed_lines("renamed.toml", "development", commit)
 
-    assert "🟢 Line 1 Added by Base Author:" in changes
-    assert "name = \"demo\"" in changes
+    assert changes.lines[0].kind == "added"
+    assert changes.lines[0].author == "Base Author"
+    assert changes.lines[0].content == 'name = "demo"'

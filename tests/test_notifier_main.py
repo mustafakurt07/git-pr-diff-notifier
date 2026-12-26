@@ -99,11 +99,12 @@ def test_main_sends_html_email_for_matching_file_changes(git_repo, reload_notifi
     assert "Pull Request Detected" in body
     assert "Add config" in body
     assert "development" in body
-    assert "add b" in body
     assert "https://git.example.com/myorg/MyProject/_git/myrepo/pullrequest/42" in body
     assert "config.toml" in body
-    assert "🟢 Line 2 Added by Dev Author:" in body
-    assert "b = 2" in body
+    assert "1 added, 0 deleted" in body
+    assert "add b" not in body
+    assert "Dev Author" not in body
+    assert "b = 2" not in body
     assert "notes.txt" not in body
     assert "Your CI Bot" in body
 
@@ -171,8 +172,16 @@ def test_main_uses_latest_commit_subject(git_repo, reload_notifier, notifier):
     loaded = reload_notifier(**_base_env(git_repo, commit))
     _, smtp = _run_main(loaded, ["pr_diff_tracker.py"])
     body = decode_html_body(smtp.send_message.call_args[0][0])
-    assert "second feature commit" in body
+    assert "second feature commit" not in body
     assert "first feature commit" not in body
+
+    detailed_env = _base_env(git_repo, commit)
+    detailed_env["PR_REPORT_DETAIL"] = "true"
+    detailed = reload_notifier(**detailed_env)
+    _, detailed_smtp = _run_main(detailed, ["pr_diff_tracker.py"])
+    detailed_body = decode_html_body(detailed_smtp.send_message.call_args[0][0])
+    assert "second feature commit" in detailed_body
+    assert "first feature commit" not in detailed_body
 
 
 def test_get_commit_messages_returns_error_for_unknown_branch(git_repo, notifier):

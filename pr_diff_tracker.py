@@ -1,12 +1,33 @@
 import os
 import sys
 import smtplib
-import re
 
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 
-from git_client import GitClient, GitClientError
+from diff_analysis import parse_unified_diff
+from git_client import (
+    GitClient,
+    GitClientError,
+    GitMergeBaseError,
+    GitRefNotFoundError,
+    GitShallowCloneError,
+)
+from html_report import render_html_report, render_subject
+from privacy import (
+    build_pr_url,
+    is_detailed_report,
+    sanitize_header_value,
+    trusted_report_hosts,
+    validate_pr_url,
+)
+from report_models import PullRequestReport
+from scan_context import (
+    ScanContext,
+    diff_file_against_scan,
+    list_changed_files,
+    scan_commit_messages,
+)
 
 # Configuration (Replace with your SMTP and team emails)
 SMTP_SERVER = os.environ.get("SMTP_SERVER")
@@ -19,55 +40,25 @@ DEFAULT_EXTENSION = "toml,kts,gradle,pro"
 CONFIGURATION_TEAM = os.getenv("CONFIG_REVIEW_TEAM", TEAM_EMAIL)
 
 
+def analyze_changed_file(context, file_path, include_authors=True):
+    diff = diff_file_against_scan(context, file_path)
+    author_lookup = get_author if include_authors else None
+    return parse_unified_diff(file_path, diff, author_lookup)
+
+
+def get_changed_lines_for_scan(context, file_path, include_authors=True):
+    return analyze_changed_file(context, file_path, include_authors=include_authors)
+
+
 def get_changed_lines(file_path, base_commit, target_commit):
     try:
-        client = GitClient()
-        base_sha = client.resolve_commit(base_commit)
-        target_sha = client.resolve_commit(target_commit)
-        diff = client.diff_text(base_sha, target_sha, file_path, three_dot=False, unified=0)
-
-        if not diff.strip():
-            return None
-
-        changed_lines = []
-        old_line_num = 0
-        new_line_num = 0
-
-        for line in diff.split('\n'):
-            if line.startswith('@@'):
-                match = re.search(r'@@ \-(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@', line)
-                if match:
-                    old_line_num = int(match.group(1))
-                    new_line_num = int(match.group(2))
-                continue
-            if line.startswith('--- ') or line.startswith('+++ '):
-                continue
-
-            author = get_author(file_path, new_line_num)
-
-            if line.startswith('-'):
-                changed_lines.append(
-                    f'<span style="color: red;">🔴 Line {old_line_num} Deleted by {author}:</span> '
-                    f'<span style="color: black;">{line[1:]}</span>'
-                )
-                old_line_num += 1
-            elif line.startswith('+'):
-                changed_lines.append(
-                    f'<span style="color: green;">🟢 Line {new_line_num} Added by {author}:</span> '
-                    f'<span style="color: black;">{line[1:]}</span>'
-                )
-                new_line_num += 1
-            elif line.startswith(' '):
-                old_line_num += 1
-                new_line_num += 1
-
-        return '<br>'.join(changed_lines) if changed_lines else ""
-
+        context = ScanContext.resolve(os.getcwd(), base_commit, target_commit)
+        return get_changed_lines_for_scan(context, file_path, include_authors=True)
     except GitClientError:
-        print(f"Git error ({file_path}): diff failed")
+        print("Git error: diff failed")
         return "Diff failed"
     except Exception:
-        print(f"Unexpected error ({file_path}): operation failed")
+        print("Unexpected error: operation failed")
         return "Error occurred"
 
 
@@ -80,28 +71,10 @@ def get_author(file_path, line_number):
 
 def get_changed_files(extensions, base_branch, current_branch):
     try:
-        client = GitClient()
-        base_sha = client.resolve_origin_branch(base_branch)
-        current_sha = client.resolve_origin_branch(current_branch)
-        files = client.diff_name_only(
-            base_sha, current_sha, diff_filter="MARC", three_dot=True
+        context = ScanContext.from_branch_scan(
+            os.getcwd(), base_branch, current_branch
         )
-
-        valid_files = []
-        for f in files:
-            if any(f.endswith(ext) for ext in extensions) or "build-logic" in f:
-                diff_output = client.diff_text(
-                    base_sha, current_sha, f, three_dot=True
-                ).strip()
-
-                is_same = client.diff_is_quiet(
-                    base_sha, current_sha, f, three_dot=False
-                )
-
-                if diff_output and not is_same:
-                    valid_files.append(f)
-
-        return valid_files
+        return list_changed_files(context, extensions)
     except GitClientError:
         print("Error: git operation failed")
         return []
@@ -112,10 +85,10 @@ def get_changed_files(extensions, base_branch, current_branch):
 
 def get_commit_messages(base_branch, current_branch):
     try:
-        client = GitClient()
-        base_sha = client.resolve_origin_branch(base_branch)
-        current_sha = client.resolve_origin_branch(current_branch)
-        messages = client.log_subjects(base_sha, current_sha)
+        context = ScanContext.from_branch_scan(
+            os.getcwd(), base_branch, current_branch
+        )
+        messages = scan_commit_messages(context)
         return messages[0] if messages else "No commit message found"
     except GitClientError:
         print("Failed to get commit messages: git operation failed")
@@ -129,7 +102,7 @@ def send_email(subject, body):
     msg = MIMEMultipart()
     msg['From'] = EMAIL_USER
     msg['To'] = CONFIGURATION_TEAM
-    msg['Subject'] = subject
+    msg['Subject'] = sanitize_header_value(subject)
     msg['Cc'] = TEAM_EMAIL
 
     msg.attach(MIMEText(body, 'html'))
@@ -140,8 +113,29 @@ def send_email(subject, body):
         server.send_message(msg)
         server.quit()
         print("Email sent successfully!")
-    except Exception as e:
-        print(f"Failed to send email: {str(e)}")
+    except Exception:
+        print("Failed to send email.")
+
+
+def _scan_failure_message(error):
+    if isinstance(error, GitShallowCloneError):
+        return "Unable to scan: shallow clone does not contain merge base."
+    if isinstance(error, GitRefNotFoundError):
+        return "Unable to scan: required Git reference was not found."
+    if isinstance(error, GitMergeBaseError):
+        return "Unable to scan: merge base could not be resolved."
+    return "Unable to scan: git operation failed."
+
+
+def _collect_file_changes(context, changed_files, include_authors):
+    file_changes = []
+    for file_path in changed_files:
+        change = get_changed_lines_for_scan(
+            context, file_path, include_authors=include_authors
+        )
+        if change and change.lines:
+            file_changes.append(change)
+    return file_changes
 
 
 def main():
@@ -159,6 +153,7 @@ def main():
     pr_id = os.getenv('SYSTEM_PULLREQUEST_PULLREQUESTID', '')
     pr_title = os.getenv('SYSTEM_PULLREQUEST_TITLE', current_branch)
     git_host_name = os.getenv("GIT_HOSTNAME", "your-pr-system.com")
+    detail_enabled = is_detailed_report()
 
     if not commit_hash or not REPO_DIR:
         print("Missing required environment variables.")
@@ -166,36 +161,54 @@ def main():
 
     os.chdir(REPO_DIR)
 
-    changed_files = get_changed_files(extensions, base_branch, current_branch)
+    try:
+        context = ScanContext.from_branch_scan(
+            REPO_DIR,
+            base_branch,
+            current_branch,
+            head_commit=commit_hash,
+        )
+        changed_files = list_changed_files(context, extensions)
+        messages = scan_commit_messages(context)
+        commit_message = messages[0] if messages else "No commit message found"
+        file_changes = _collect_file_changes(
+            context, changed_files, include_authors=detail_enabled
+        )
+    except GitClientError as error:
+        print(_scan_failure_message(error))
+        sys.exit(1)
+
     if not changed_files:
         print("No relevant file changes found.")
         sys.exit(0)
 
-    commit_message = get_commit_messages(base_branch, current_branch)
-    pr_link = f"https://{git_host_name}/{organization}/{project}/_git/{repo_name}/pullrequest/{pr_id}" if pr_id else "PR link not found"
+    trusted_hosts = trusted_report_hosts(
+        git_hostname=git_host_name,
+        collection_uri=os.getenv("SYSTEM_COLLECTIONURI", ""),
+    )
+    pr_link = None
+    if pr_id:
+        pr_link = validate_pr_url(
+            build_pr_url(git_host_name, organization, project, repo_name, pr_id),
+            trusted_hosts,
+        )
 
-    email_body = f"""
-    <html><body>
-    <p><b>Pull Request Detected</b></p>
-    <p><b>Title:</b> {pr_title}</p>
-    <p><b>Base Branch:</b> {base_branch}</p>
-    <p><b>Commit Message:</b> {commit_message}</p>
-    <p><b>Link:</b> <a href="{pr_link}">{pr_link}</a></p>
-    <hr>
-    <b>Changed Files:</b><ul>
-    """
+    report = PullRequestReport(
+        title=pr_title,
+        base_branch=base_branch,
+        pr_url=pr_link,
+        files=tuple(file_changes),
+        detail_enabled=detail_enabled,
+        commit_message=commit_message if detail_enabled else None,
+    )
+    email_body = render_html_report(report, trusted_hosts)
+    subject = render_subject(
+        sanitize_header_value(base_branch),
+        sanitize_header_value(pr_title),
+    )
 
-    has_changes = False
-    for file in changed_files:
-        changes = get_changed_lines(file, f'origin/{base_branch}', commit_hash)
-        if changes:
-            email_body += f"<li><b>{file}</b><br>{changes}</li>"
-            has_changes = True
-
-    email_body += "</ul><p>Best regards,<br>Your CI Bot</p></body></html>"
-
-    if has_changes:
-        send_email(f"[PR] {base_branch} - Changes in {pr_title}", email_body)
+    if file_changes:
+        send_email(subject, email_body)
     else:
         print("No changes in specified file types, no email sent.")
 

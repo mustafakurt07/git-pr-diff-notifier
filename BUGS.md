@@ -11,7 +11,7 @@ This list records current behavior found while adding regression tests. The prod
 ## Git and diff behavior
 
 4. `get_changed_files()` uses `--diff-filter=MARC`, so deleted files never appear in the notification.
-5. File listing uses three-dot diffs (`origin/base...origin/source`), while the later sameness check and `get_changed_lines()` use two-dot diffs. Diverged base branches can make those steps disagree.
+5. Resolved in Issue #003: file discovery, line diffs, and commit messages now share one merge-base SHA and one head SHA.
 6. `get_changed_lines()` asks `git blame` for an author on every diff line, including `diff --git` and `index` metadata, while the new-file line counter is still `0`. Git prints `fatal: -L invalid line number: 0` to stderr.
 7. Deleted-line attribution calls `get_author()` with the new-file line number. After a deletion, that line is a different surviving line, so the reported author is often the original author of the remaining text rather than the person who deleted it.
 8. `git blame` always inspects the current working tree. It does not pin blame to `BUILD_SOURCEVERSION` or the compared commits.
@@ -22,7 +22,7 @@ This list records current behavior found while adding regression tests. The prod
 
 ## Email and HTML
 
-13. Diff text, file paths, authors, PR title, and commit subject are interpolated into HTML without escaping. Markup in those values is rendered as HTML.
+13. Resolved in Issue #004: HTML rendering escapes filenames, authors, titles, commit messages, and source lines.
 14. `send_email()` calls `starttls()` and `send_message()` and never authenticates with `login()`. Servers that require SMTP AUTH will fail.
 15. SMTP failures are printed and swallowed. `main()` still completes as if delivery succeeded.
 16. `SMTP_SERVER`, `SMTP_PORT`, `EMAIL_USER`, `TEAM_EMAIL`, `REPO_DIR`, and `CONFIGURATION_TEAM` are read at import time. Later environment changes have no effect unless the module is reloaded.
@@ -32,9 +32,13 @@ This list records current behavior found while adding regression tests. The prod
 17. Resolved in Issue #002: Git commands now run through `GitClient` with argument lists, literal pathspecs, validated refs, and no `shell=True`.
 18. Resolved in Issue #002: `get_author()` parses `git blame --porcelain` in Python instead of piping through `grep`.
 
-## Remaining risks after Issue #002
+## Remaining risks after Issue #004
 
-19. Diff comparison semantics are unchanged: file listing still uses three-dot ranges, while the sameness check and line diff still use two-dot ranges.
-20. HTML escaping, SMTP authentication, deleted-file reporting, blame pinning, and rename handling are still open.
-21. `send_email()` still prints SMTP exception text, which can include server details.
-22. Branch names from CI are resolved as `origin/<branch>` after token checks. Unusual but Git-legal branch characters other than leading dashes, `..`, and path separators are still accepted and then resolved to SHAs.
+19. Resolved in Issue #003: two-dot and three-dot ranges are no longer mixed. Scans use `merge_base..head`.
+20. SMTP authentication, deleted-file reporting, blame pinning, and rename handling are still open.
+21. Resolved in Issue #004: `send_email()` prints a generic failure message and no longer includes SMTP exception text.
+22. Branch names from CI are resolved as `origin/<branch>` after token checks, then as a local branch. Unusual but Git-legal branch characters other than leading dashes, `..`, and path separators are still accepted and then resolved to SHAs.
+23. Public helpers `get_changed_files()` and `get_commit_messages()` still map Git errors to `[]` or `Error occurred` for existing callers. `main()` now exits separately when refs, merge base, or shallow history prevent a scan.
+24. `--diff-filter=MARC` still omits deleted files. That remains a dedicated follow-up.
+25. Secret redaction covers common password, token, key, and private-key patterns. Unusual secret formats can still appear in detailed reports.
+26. Summary reporting is the default. Detailed source, author, and commit-message output requires `PR_REPORT_DETAIL`.

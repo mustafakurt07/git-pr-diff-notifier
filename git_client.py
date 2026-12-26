@@ -15,6 +15,18 @@ class GitTimeoutError(GitClientError):
     pass
 
 
+class GitRefNotFoundError(GitClientError):
+    pass
+
+
+class GitMergeBaseError(GitClientError):
+    pass
+
+
+class GitShallowCloneError(GitClientError):
+    pass
+
+
 def read_timeout_seconds(raw_value=None):
     if raw_value is None:
         raw_value = os.environ.get("GIT_COMMAND_TIMEOUT")
@@ -72,20 +84,67 @@ class GitClient:
 
     def resolve_commit(self, ref):
         safe_ref = validate_ref_token(ref)
-        stdout = self._stdout(
-            ["rev-parse", "--verify", "--end-of-options", safe_ref + "^{commit}"]
-        )
+        try:
+            stdout = self._stdout(
+                ["rev-parse", "--verify", "--end-of-options", safe_ref + "^{commit}"]
+            )
+        except GitTimeoutError:
+            raise
+        except GitClientError as exc:
+            raise GitRefNotFoundError("Git reference was not found") from exc
         sha = stdout.strip()
         if not SHA_PATTERN.fullmatch(sha):
             raise GitClientError("Git command failed")
         return sha
 
-    def resolve_origin_branch(self, branch):
-        safe_branch = validate_branch_name(branch)
-        return self.resolve_commit("origin/" + safe_branch)
+    def resolve_first_commit(self, refs):
+        last_error = None
+        for ref in refs:
+            try:
+                return self.resolve_commit(ref)
+            except GitRefNotFoundError as exc:
+                last_error = exc
+        raise GitRefNotFoundError("Git reference was not found") from last_error
 
-    def diff_name_only(self, base_sha, target_sha, diff_filter, three_dot):
-        revision_range = self._revision_range(base_sha, target_sha, three_dot)
+    def resolve_branch_tip(self, branch):
+        if branch == "HEAD":
+            return self.resolve_first_commit(["HEAD", "origin/HEAD"])
+        safe_branch = validate_branch_name(branch)
+        return self.resolve_first_commit(["origin/" + safe_branch, safe_branch])
+
+    def merge_base(self, base_sha, head_sha):
+        base = self._require_sha(base_sha)
+        head = self._require_sha(head_sha)
+        try:
+            stdout = self._stdout(["merge-base", base, head])
+        except GitTimeoutError:
+            raise
+        except GitClientError as exc:
+            if self.is_shallow_repository():
+                raise GitShallowCloneError(
+                    "Merge base unavailable in shallow clone"
+                ) from exc
+            raise GitMergeBaseError("Merge base could not be resolved") from exc
+        sha = stdout.strip()
+        if not SHA_PATTERN.fullmatch(sha):
+            raise GitMergeBaseError("Merge base could not be resolved")
+        return sha
+
+    def is_shallow_repository(self):
+        stdout = self._stdout(["rev-parse", "--is-shallow-repository"])
+        return stdout.strip() == "true"
+
+    def is_detached_head(self):
+        try:
+            self._stdout(["symbolic-ref", "-q", "HEAD"])
+            return False
+        except GitTimeoutError:
+            raise
+        except GitClientError:
+            return True
+
+    def diff_name_only(self, base_sha, target_sha, diff_filter):
+        revision_range = self._revision_range(base_sha, target_sha)
         stdout = self._stdout(
             [
                 "diff",
@@ -99,29 +158,13 @@ class GitClient:
         )
         return [path for path in stdout.split("\0") if path]
 
-    def diff_text(self, base_sha, target_sha, path, three_dot, unified=None):
-        revision_range = self._revision_range(base_sha, target_sha, three_dot)
+    def diff_text(self, base_sha, target_sha, path, unified=None):
+        revision_range = self._revision_range(base_sha, target_sha)
         command = ["diff", "--no-ext-diff", "--no-textconv"]
         if unified is not None:
             command.append("--unified=" + str(int(unified)))
         command.extend([revision_range, "--", validate_pathspec(path)])
         return self._stdout(command)
-
-    def diff_is_quiet(self, base_sha, target_sha, path, three_dot):
-        revision_range = self._revision_range(base_sha, target_sha, three_dot)
-        returncode, _ = self._run(
-            [
-                "diff",
-                "--quiet",
-                "--no-ext-diff",
-                "--no-textconv",
-                revision_range,
-                "--",
-                validate_pathspec(path),
-            ],
-            allowed_returncodes=(0, 1),
-        )
-        return returncode == 0
 
     def blame_author(self, path, line_number):
         safe_path = validate_pathspec(path)
@@ -144,17 +187,16 @@ class GitClient:
         return "Unknown"
 
     def log_subjects(self, base_sha, target_sha):
-        revision_range = self._revision_range(base_sha, target_sha, False)
+        revision_range = self._revision_range(base_sha, target_sha)
         stdout = self._stdout(["log", "--pretty=format:%s", revision_range])
         if stdout == "":
             return []
         return stdout.splitlines()
 
-    def _revision_range(self, base_sha, target_sha, three_dot):
+    def _revision_range(self, base_sha, target_sha):
         base = self._require_sha(base_sha)
         target = self._require_sha(target_sha)
-        separator = "..." if three_dot else ".."
-        return base + separator + target
+        return base + ".." + target
 
     def _require_sha(self, value):
         if not isinstance(value, str) or not SHA_PATTERN.fullmatch(value):

@@ -27,7 +27,16 @@ NOTIFIER_ENV_KEYS = (
     "SYSTEM_TEAMPROJECT",
     "BUILD_REPOSITORY_NAME",
     "GIT_HOSTNAME",
+    "PR_REPORT_DETAIL",
 )
+
+
+def changed_contents(change):
+    if change is None:
+        return ""
+    if isinstance(change, str):
+        return change
+    return "\n".join(line.content for line in change.lines)
 
 
 def run_git(repo, *args, check=True):

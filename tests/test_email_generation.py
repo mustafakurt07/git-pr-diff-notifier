@@ -54,7 +54,8 @@ def test_send_email_swallows_smtp_errors(reload_notifier, capsys):
         notifier.send_email("subject", "<p>Body</p>")
 
     captured = capsys.readouterr()
-    assert "Failed to send email: smtp down" in captured.out
+    assert "Failed to send email." in captured.out
+    assert "smtp down" not in captured.out
 
 
 def test_send_email_does_not_login(reload_notifier):

@@ -20,8 +20,8 @@ def test_changed_lines_embed_blame_author_for_additions(git_repo, notifier):
 
     changes = notifier.get_changed_lines("app.toml", "development", commit)
 
-    assert "Added by Feature Author:" in changes
-    assert "Added by Base Author:" not in changes
+    assert changes.lines[0].author == "Feature Author"
+    assert all(line.author != "Base Author" for line in changes.lines)
 
 
 def test_deleted_line_author_comes_from_current_tree_line(git_repo, notifier):
@@ -34,8 +34,10 @@ def test_deleted_line_author_comes_from_current_tree_line(git_repo, notifier):
 
     changes = notifier.get_changed_lines("notes.toml", "development", commit)
 
-    assert "🔴 Line 2 Deleted by Base Author:" in changes
-    assert "Deleter Author" not in changes
+    assert changes.lines[0].kind == "deleted"
+    assert changes.lines[0].line_number == 2
+    assert changes.lines[0].author == "Base Author"
+    assert all(line.author != "Deleter Author" for line in changes.lines)
     assert notifier.get_author("notes.toml", 2) == "Base Author"
 
 
@@ -64,5 +66,5 @@ def test_later_commit_on_same_line_updates_blame_author(git_repo, notifier):
     changes = notifier.get_changed_lines("app.toml", "development", commit)
 
     assert notifier.get_author("app.toml", 1) == "Second Author"
-    assert "Added by Second Author:" in changes
-    assert "First Author" not in changes
+    assert any(line.author == "Second Author" for line in changes.lines)
+    assert all(line.author != "First Author" for line in changes.lines)

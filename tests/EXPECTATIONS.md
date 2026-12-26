@@ -14,3 +14,22 @@ The following observable details changed for security reasons and are covered by
 - Shell metacharacters in refs are treated as invalid Git input instead of being interpolated into a shell command.
 - Filenames with spaces, quotes, globs, leading dashes, or command substitutions are processed as literal paths.
 - `git diff --name-only` now uses NUL-separated output so quoted special filenames are preserved. Normal filenames keep the same public results.
+
+## Issue #003
+
+Existing happy-path assertions stayed the same. The following legacy results were incorrect and are now fixed:
+
+- Diverged target-branch-only files are no longer treated as pull-request changes.
+- `main()` no longer reports a missing base ref as `No relevant file changes found.` It exits with an explicit scan error.
+- File discovery and line diffs use the same merge-base and head SHAs, including detached `HEAD` checkouts that provide `BUILD_SOURCEVERSION`.
+
+## Issue #004
+
+The following legacy behaviors were intentionally changed:
+
+- `get_changed_lines()` now returns a structured `FileChange` instead of an HTML fragment. Error strings `Diff failed` and `Error occurred` are unchanged.
+- Default `main()` emails are summary-only. They no longer include raw source lines, commit messages, or author names.
+- Detailed line, author, and commit-message output requires `PR_REPORT_DETAIL`.
+- HTML special characters in analysis results stay raw; rendering escapes them.
+- SMTP failures log `Failed to send email.` without the underlying exception text.
+- Untrusted or non-HTTP PR URLs are omitted from the report.

@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from git_client import GitClient, GitClientError, GitTimeoutError, read_timeout_seconds
+from tests.conftest import changed_contents
 
 
 def _write_executable(path, content):
@@ -97,7 +98,7 @@ def test_filename_with_shell_metacharacters_is_handled_literally(git_repo, notif
     changes = notifier.get_changed_lines(filename, "development", commit)
 
     assert filename in changed
-    assert "name = \"changed\"" in changes
+    assert "name = \"changed\"" in changed_contents(changes)
     assert notifier.get_author(filename, 1) == "Feature Author"
     assert not marker.exists()
 
@@ -117,7 +118,7 @@ def test_filename_with_command_substitution_is_handled_literally(git_repo, notif
     changes = notifier.get_changed_lines(filename, "origin/development", commit)
 
     assert filename in changed
-    assert "value = 2" in changes
+    assert "value = 2" in changed_contents(changes)
     assert not (git_repo.path / "pwned_subshell").exists()
 
 
@@ -139,8 +140,8 @@ def test_filename_with_spaces_quotes_and_leading_dash(git_repo, notifier):
 
     assert spaced in changed
     assert dashed in changed
-    assert "a = 2" in notifier.get_changed_lines(spaced, "development", commit)
-    assert "b = 2" in notifier.get_changed_lines(dashed, "development", commit)
+    assert "a = 2" in changed_contents(notifier.get_changed_lines(spaced, "development", commit))
+    assert "b = 2" in changed_contents(notifier.get_changed_lines(dashed, "development", commit))
     assert notifier.get_author(spaced, 1) == "Feature Author"
     assert notifier.get_author(dashed, 1) == "Feature Author"
 
@@ -163,8 +164,8 @@ def test_glob_metacharacters_in_filename_are_literal(git_repo, notifier):
 
     assert literal_name in changed
     assert other_name not in changed
-    assert "star = 2" in changes
-    assert "other = 1" not in changes
+    assert "star = 2" in changed_contents(changes)
+    assert "other = 1" not in changed_contents(changes)
     assert notifier.get_author(literal_name, 1) == "Feature Author"
 
 
@@ -202,7 +203,7 @@ def test_external_diff_and_textconv_are_not_executed(git_repo, tmp_path, notifie
         os.environ.pop("GIT_EXTERNAL_DIFF", None)
 
     assert "app.toml" in changed
-    assert "name = \"changed\"" in changes
+    assert "name = \"changed\"" in changed_contents(changes)
     assert author == "Feature Author"
     assert not diff_marker.exists()
     assert not textconv_marker.exists()
