@@ -2,29 +2,31 @@ import os
 import re
 import subprocess
 
+from errors import GitError
+
 
 DEFAULT_TIMEOUT_SECONDS = 30.0
 SHA_PATTERN = re.compile(r"\A[0-9a-f]{40}([0-9a-f]{24})?\Z")
 
 
-class GitClientError(Exception):
-    pass
+class GitClientError(GitError):
+    default_message = "Git operation failed."
 
 
 class GitTimeoutError(GitClientError):
-    pass
+    default_message = "Git command timed out."
 
 
 class GitRefNotFoundError(GitClientError):
-    pass
+    default_message = "Git reference was not found."
 
 
 class GitMergeBaseError(GitClientError):
-    pass
+    default_message = "Merge base could not be resolved."
 
 
 class GitShallowCloneError(GitClientError):
-    pass
+    default_message = "Merge base unavailable in shallow clone."
 
 
 def read_timeout_seconds(raw_value=None):

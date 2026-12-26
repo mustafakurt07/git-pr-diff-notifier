@@ -1,3 +1,5 @@
+import pytest
+
 DEFAULT_EXTENSIONS = ["toml", "kts", "gradle", "pro"]
 
 
@@ -119,10 +121,11 @@ def test_rename_reports_destination_path(git_repo, notifier):
     assert "app.toml" not in changed
 
 
-def test_missing_origin_branch_returns_empty_list(git_repo, notifier):
-    changed = notifier.get_changed_files(["toml"], "missing-base", "feature/xyz")
+def test_missing_origin_branch_raises_analysis_error(git_repo, notifier):
+    from errors import AnalysisError
 
-    assert changed == []
+    with pytest.raises(AnalysisError):
+        notifier.get_changed_files(["toml"], "missing-base", "feature/xyz")
 
 
 def test_unchanged_matching_file_is_not_listed(git_repo, notifier):

@@ -32,3 +32,9 @@ class PullRequestReport:
     files: Tuple[FileChange, ...]
     detail_enabled: bool
     commit_message: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class DeliveryResult:
+    delivered: bool
+    message: str

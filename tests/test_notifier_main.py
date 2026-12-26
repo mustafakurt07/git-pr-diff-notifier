@@ -1,6 +1,10 @@
 import sys
 from unittest.mock import MagicMock, patch
 
+import pytest
+
+from errors import AnalysisError
+
 from tests.conftest import decode_html_body
 
 
@@ -38,11 +42,14 @@ def _prepare_toml_change(git_repo):
     return commit
 
 
-def _run_main(notifier, argv):
+def _run_main(notifier, argv, smtp_side_effect=None):
     smtp = MagicMock()
-    with patch.object(sys, "argv", argv), patch(
-        "pr_diff_tracker.smtplib.SMTP", return_value=smtp
-    ):
+    smtp_patch = (
+        patch("pr_diff_tracker.smtplib.SMTP", side_effect=smtp_side_effect)
+        if smtp_side_effect is not None
+        else patch("pr_diff_tracker.smtplib.SMTP", return_value=smtp)
+    )
+    with patch.object(sys, "argv", argv), smtp_patch:
         try:
             notifier.main()
             exit_code = 0
@@ -57,7 +64,7 @@ def test_main_exits_when_required_environment_is_missing(git_repo, reload_notifi
     exit_code, smtp = _run_main(notifier, ["pr_diff_tracker.py"])
 
     captured = capsys.readouterr()
-    assert exit_code == 1
+    assert exit_code == 2
     assert "Missing required environment variables." in captured.out
     smtp.send_message.assert_not_called()
 
@@ -185,7 +192,8 @@ def test_main_uses_latest_commit_subject(git_repo, reload_notifier, notifier):
 
 
 def test_get_commit_messages_returns_error_for_unknown_branch(git_repo, notifier):
-    assert notifier.get_commit_messages("missing-base", "feature/xyz") == "Error occurred"
+    with pytest.raises(AnalysisError):
+        notifier.get_commit_messages("missing-base", "feature/xyz")
 
 
 def test_default_extension_constant_matches_documented_cli_default(notifier):

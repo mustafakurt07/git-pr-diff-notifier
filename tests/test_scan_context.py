@@ -144,7 +144,7 @@ def test_missing_base_ref_is_an_error_not_an_empty_diff(git_repo, reload_notifie
     exit_code, smtp = _run_main(notifier, ["pr_diff_tracker.py"])
     captured = capsys.readouterr()
 
-    assert exit_code == 1
+    assert exit_code == 3
     assert "required Git reference was not found" in captured.out
     assert "No relevant file changes found." not in captured.out
     smtp.send_message.assert_not_called()
@@ -219,7 +219,7 @@ def test_main_reports_shallow_clone_explicitly(git_repo, tmp_path, reload_notifi
     exit_code, smtp = _run_main(notifier, ["pr_diff_tracker.py"])
     captured = capsys.readouterr()
 
-    assert exit_code == 1
+    assert exit_code == 3
     assert "Unable to scan:" in captured.out
     assert "No relevant file changes found." not in captured.out
     smtp.send_message.assert_not_called()

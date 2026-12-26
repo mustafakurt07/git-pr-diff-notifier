@@ -1,7 +1,17 @@
+from errors import RenderingError
 from privacy import escape_html, redact_secrets, validate_pr_url
 
 
 def render_html_report(report, trusted_hosts):
+    try:
+        return _render_html_report(report, trusted_hosts)
+    except RenderingError:
+        raise
+    except Exception as exc:
+        raise RenderingError("Report rendering failed.") from exc
+
+
+def _render_html_report(report, trusted_hosts):
     title = escape_html(report.title)
     base_branch = escape_html(report.base_branch)
     safe_url = validate_pr_url(report.pr_url, trusted_hosts)

@@ -34,3 +34,25 @@ Detailed reporting is opt-in through `PR_REPORT_DETAIL`. Detailed rendering reda
 PR links are accepted only when they use HTTP or HTTPS and the host is one of the configured trusted destinations (`GIT_HOSTNAME` and the `SYSTEM_COLLECTIONURI` host). Other schemes, credentials, and untrusted hosts are rendered as `PR link not found`.
 
 SMTP delivery still uses STARTTLS without authentication. SMTP authentication remains a later issue.
+
+## Issue #005: typed errors, exit codes and sanitized logging
+
+Failures now use a central hierarchy in `errors.py`:
+
+- `ConfigurationError` → exit 2
+- `GitError` / `AnalysisError` / `RenderingError` → exit 3
+- `NotificationError` → exit 4
+- exit 0 is success
+- exit 1 is reserved for a future policy violation
+
+`main()` validates scan environment variables before Git work and notification environment variables before SMTP delivery. A failed scan is never reported as an empty diff.
+
+`send_email()` returns an explicit `DeliveryResult`. A required notification that cannot be delivered becomes exit 4.
+
+Logs go through `sanitized_log.py` and omit source code, credentials, and raw exception text.
+
+Public helpers no longer hide analysis failures:
+
+- `get_changed_lines()` returns `FileChange` or `None`, and raises `AnalysisError` on failure
+- `get_changed_files()` returns a list, and raises `AnalysisError` on failure
+- `get_commit_messages()` returns the newest subject, and raises `AnalysisError` on failure

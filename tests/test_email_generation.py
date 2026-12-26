@@ -17,7 +17,10 @@ def test_send_email_builds_html_message_and_uses_smtp(reload_notifier):
     smtp = MagicMock()
 
     with patch("pr_diff_tracker.smtplib.SMTP", return_value=smtp) as smtp_cls:
-        notifier.send_email("[PR] development - Changes in Demo", "<p>Hello</p>")
+        result = notifier.send_email("[PR] development - Changes in Demo", "<p>Hello</p>")
+
+    assert result.delivered is True
+    assert result.message == "Email sent successfully!"
 
     smtp_cls.assert_called_once_with("smtp.example.com", "587")
     smtp.starttls.assert_called_once_with()
@@ -51,9 +54,11 @@ def test_send_email_swallows_smtp_errors(reload_notifier, capsys):
     notifier = reload_notifier(**SMTP_ENV)
 
     with patch("pr_diff_tracker.smtplib.SMTP", side_effect=OSError("smtp down")):
-        notifier.send_email("subject", "<p>Body</p>")
+        result = notifier.send_email("subject", "<p>Body</p>")
 
     captured = capsys.readouterr()
+    assert result.delivered is False
+    assert result.message == "Failed to send email."
     assert "Failed to send email." in captured.out
     assert "smtp down" not in captured.out
 

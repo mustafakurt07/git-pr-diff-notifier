@@ -1,3 +1,8 @@
+import pytest
+
+from errors import AnalysisError
+
+
 def _contents(change):
     return [line.content for line in change.lines]
 
@@ -94,9 +99,8 @@ def test_invalid_commit_returns_diff_failed(git_repo, notifier):
     git_repo.write("app.toml", "name = \"demo\"\n")
     git_repo.commit_all("add toml", "Base Author", "base@example.com")
 
-    changes = notifier.get_changed_lines("app.toml", "not-a-commit", "HEAD")
-
-    assert changes == "Diff failed"
+    with pytest.raises(AnalysisError):
+        notifier.get_changed_lines("app.toml", "not-a-commit", "HEAD")
 
 
 def test_html_special_characters_remain_raw_in_analysis(git_repo, notifier):

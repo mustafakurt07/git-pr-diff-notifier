@@ -6,6 +6,12 @@ from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 
 from diff_analysis import parse_unified_diff
+from errors import (
+    AnalysisError,
+    NotifierError,
+    NotificationError,
+    RenderingError,
+)
 from git_client import (
     GitClient,
     GitClientError,
@@ -21,7 +27,9 @@ from privacy import (
     trusted_report_hosts,
     validate_pr_url,
 )
-from report_models import PullRequestReport
+from report_models import DeliveryResult, PullRequestReport
+from runtime_config import validate_notification_environment, validate_scan_environment
+from sanitized_log import log_error, log_info
 from scan_context import (
     ScanContext,
     diff_file_against_scan,
@@ -54,12 +62,14 @@ def get_changed_lines(file_path, base_commit, target_commit):
     try:
         context = ScanContext.resolve(os.getcwd(), base_commit, target_commit)
         return get_changed_lines_for_scan(context, file_path, include_authors=True)
-    except GitClientError:
-        print("Git error: diff failed")
-        return "Diff failed"
-    except Exception:
-        print("Unexpected error: operation failed")
-        return "Error occurred"
+    except GitClientError as error:
+        log_error("Git error: diff failed")
+        raise AnalysisError("Diff failed") from error
+    except AnalysisError:
+        raise
+    except Exception as error:
+        log_error("Unexpected error: operation failed")
+        raise AnalysisError("Error occurred") from error
 
 
 def get_author(file_path, line_number):
@@ -75,12 +85,12 @@ def get_changed_files(extensions, base_branch, current_branch):
             os.getcwd(), base_branch, current_branch
         )
         return list_changed_files(context, extensions)
-    except GitClientError:
-        print("Error: git operation failed")
-        return []
-    except Exception:
-        print("Error: git operation failed")
-        return []
+    except GitClientError as error:
+        log_error("Error: git operation failed")
+        raise AnalysisError("Git operation failed") from error
+    except Exception as error:
+        log_error("Error: git operation failed")
+        raise AnalysisError("Git operation failed") from error
 
 
 def get_commit_messages(base_branch, current_branch):
@@ -90,15 +100,17 @@ def get_commit_messages(base_branch, current_branch):
         )
         messages = scan_commit_messages(context)
         return messages[0] if messages else "No commit message found"
-    except GitClientError:
-        print("Failed to get commit messages: git operation failed")
-        return "Error occurred"
-    except Exception:
-        print("Failed to get commit messages: git operation failed")
-        return "Error occurred"
+    except GitClientError as error:
+        log_error("Failed to get commit messages: git operation failed")
+        raise AnalysisError("Error occurred") from error
+    except Exception as error:
+        log_error("Failed to get commit messages: git operation failed")
+        raise AnalysisError("Error occurred") from error
 
 
 def send_email(subject, body):
+    validate_notification_environment()
+
     msg = MIMEMultipart()
     msg['From'] = EMAIL_USER
     msg['To'] = CONFIGURATION_TEAM
@@ -112,9 +124,11 @@ def send_email(subject, body):
         server.starttls()
         server.send_message(msg)
         server.quit()
-        print("Email sent successfully!")
+        log_info("Email sent successfully!")
+        return DeliveryResult(True, "Email sent successfully!")
     except Exception:
-        print("Failed to send email.")
+        log_error("Failed to send email.")
+        return DeliveryResult(False, "Failed to send email.")
 
 
 def _scan_failure_message(error):
@@ -130,23 +144,26 @@ def _scan_failure_message(error):
 def _collect_file_changes(context, changed_files, include_authors):
     file_changes = []
     for file_path in changed_files:
-        change = get_changed_lines_for_scan(
-            context, file_path, include_authors=include_authors
-        )
+        try:
+            change = get_changed_lines_for_scan(
+                context, file_path, include_authors=include_authors
+            )
+        except GitClientError as error:
+            raise AnalysisError("Diff failed") from error
         if change and change.lines:
             file_changes.append(change)
     return file_changes
 
 
-def main():
+def _run_scan():
     extensions = (
         [ext.strip() for ext in sys.argv[1].split(',')] if len(sys.argv) >= 2
         else DEFAULT_EXTENSION.split(',')
     )
 
+    repo_dir, commit_hash = validate_scan_environment()
     base_branch = os.getenv('SYSTEM_PULLREQUEST_TARGETBRANCH', 'development').replace('refs/heads/', '')
     current_branch = os.getenv('SYSTEM_PULLREQUEST_SOURCEBRANCH', 'HEAD').replace('refs/heads/', '')
-    commit_hash = os.getenv('BUILD_SOURCEVERSION')
     organization = os.getenv('SYSTEM_COLLECTIONURI', '').rstrip('/').split('/')[-1]
     project = os.getenv('SYSTEM_TEAMPROJECT', '')
     repo_name = os.getenv('BUILD_REPOSITORY_NAME', '')
@@ -155,15 +172,11 @@ def main():
     git_host_name = os.getenv("GIT_HOSTNAME", "your-pr-system.com")
     detail_enabled = is_detailed_report()
 
-    if not commit_hash or not REPO_DIR:
-        print("Missing required environment variables.")
-        sys.exit(1)
-
-    os.chdir(REPO_DIR)
+    os.chdir(repo_dir)
 
     try:
         context = ScanContext.from_branch_scan(
-            REPO_DIR,
+            repo_dir,
             base_branch,
             current_branch,
             head_commit=commit_hash,
@@ -175,12 +188,11 @@ def main():
             context, changed_files, include_authors=detail_enabled
         )
     except GitClientError as error:
-        print(_scan_failure_message(error))
-        sys.exit(1)
+        raise AnalysisError(_scan_failure_message(error)) from error
 
     if not changed_files:
-        print("No relevant file changes found.")
-        sys.exit(0)
+        log_info("No relevant file changes found.")
+        return
 
     trusted_hosts = trusted_report_hosts(
         git_hostname=git_host_name,
@@ -201,16 +213,35 @@ def main():
         detail_enabled=detail_enabled,
         commit_message=commit_message if detail_enabled else None,
     )
-    email_body = render_html_report(report, trusted_hosts)
-    subject = render_subject(
-        sanitize_header_value(base_branch),
-        sanitize_header_value(pr_title),
-    )
+    try:
+        email_body = render_html_report(report, trusted_hosts)
+        subject = render_subject(
+            sanitize_header_value(base_branch),
+            sanitize_header_value(pr_title),
+        )
+    except RenderingError:
+        raise
+    except Exception as error:
+        raise RenderingError("Report rendering failed.") from error
 
-    if file_changes:
-        send_email(subject, email_body)
-    else:
-        print("No changes in specified file types, no email sent.")
+    if not file_changes:
+        log_info("No changes in specified file types, no email sent.")
+        return
+
+    result = send_email(subject, email_body)
+    if not result.delivered:
+        raise NotificationError(result.message)
+
+
+def main():
+    try:
+        _run_scan()
+    except NotifierError as error:
+        log_error(error.public_message)
+        sys.exit(error.exit_code)
+    except Exception:
+        log_error("Unexpected error.")
+        sys.exit(3)
 
 
 if __name__ == "__main__":

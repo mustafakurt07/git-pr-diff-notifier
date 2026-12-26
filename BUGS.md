@@ -24,7 +24,7 @@ This list records current behavior found while adding regression tests. The prod
 
 13. Resolved in Issue #004: HTML rendering escapes filenames, authors, titles, commit messages, and source lines.
 14. `send_email()` calls `starttls()` and `send_message()` and never authenticates with `login()`. Servers that require SMTP AUTH will fail.
-15. SMTP failures are printed and swallowed. `main()` still completes as if delivery succeeded.
+15. Resolved in Issue #005: SMTP failures return `DeliveryResult(delivered=False)` and `main()` exits with code 4.
 16. `SMTP_SERVER`, `SMTP_PORT`, `EMAIL_USER`, `TEAM_EMAIL`, `REPO_DIR`, and `CONFIGURATION_TEAM` are read at import time. Later environment changes have no effect unless the module is reloaded.
 
 ## Command execution
@@ -32,13 +32,15 @@ This list records current behavior found while adding regression tests. The prod
 17. Resolved in Issue #002: Git commands now run through `GitClient` with argument lists, literal pathspecs, validated refs, and no `shell=True`.
 18. Resolved in Issue #002: `get_author()` parses `git blame --porcelain` in Python instead of piping through `grep`.
 
-## Remaining risks after Issue #004
+## Remaining risks after Issue #005
 
 19. Resolved in Issue #003: two-dot and three-dot ranges are no longer mixed. Scans use `merge_base..head`.
 20. SMTP authentication, deleted-file reporting, blame pinning, and rename handling are still open.
 21. Resolved in Issue #004: `send_email()` prints a generic failure message and no longer includes SMTP exception text.
 22. Branch names from CI are resolved as `origin/<branch>` after token checks, then as a local branch. Unusual but Git-legal branch characters other than leading dashes, `..`, and path separators are still accepted and then resolved to SHAs.
-23. Public helpers `get_changed_files()` and `get_commit_messages()` still map Git errors to `[]` or `Error occurred` for existing callers. `main()` now exits separately when refs, merge base, or shallow history prevent a scan.
+23. Resolved in Issue #005: `get_changed_files()`, `get_changed_lines()`, and `get_commit_messages()` raise `AnalysisError` instead of mapping Git failures to empty or sentinel results.
 24. `--diff-filter=MARC` still omits deleted files. That remains a dedicated follow-up.
 25. Secret redaction covers common password, token, key, and private-key patterns. Unusual secret formats can still appear in detailed reports.
 26. Summary reporting is the default. Detailed source, author, and commit-message output requires `PR_REPORT_DETAIL`.
+27. Exit code 1 is reserved for a future policy-violation result and is unused.
+28. Import-time SMTP and repository configuration remains in place for legacy compatibility.

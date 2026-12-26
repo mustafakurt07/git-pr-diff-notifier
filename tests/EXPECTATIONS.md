@@ -33,3 +33,15 @@ The following legacy behaviors were intentionally changed:
 - HTML special characters in analysis results stay raw; rendering escapes them.
 - SMTP failures log `Failed to send email.` without the underlying exception text.
 - Untrusted or non-HTTP PR URLs are omitted from the report.
+
+## Issue #005
+
+The following public API and process results changed:
+
+- Missing required environment variables now exit `2` instead of `1`.
+- Git, analysis, and rendering failures now exit `3`.
+- SMTP delivery failure now exits `4`. `send_email()` returns `DeliveryResult`.
+- `get_changed_lines()` raises `AnalysisError` instead of returning `Diff failed` or `Error occurred`.
+- `get_changed_files()` raises `AnalysisError` instead of returning `[]` after a Git failure.
+- `get_commit_messages()` raises `AnalysisError` instead of returning `Error occurred`.
+- Exit code `1` is reserved and unused.

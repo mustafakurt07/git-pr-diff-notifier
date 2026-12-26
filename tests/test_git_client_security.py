@@ -54,31 +54,34 @@ def test_malicious_ref_does_not_execute_injected_command(git_repo, tmp_path, not
     git_repo.commit_all("add toml", "Base Author", "base@example.com")
     marker = tmp_path / "injected_from_ref"
 
-    changes = notifier.get_changed_lines(
-        "app.toml",
-        f"HEAD; touch {marker}",
-        "HEAD",
-    )
+    from errors import AnalysisError
 
-    assert changes == "Diff failed"
+    with pytest.raises(AnalysisError):
+        notifier.get_changed_lines(
+            "app.toml",
+            f"HEAD; touch {marker}",
+            "HEAD",
+        )
     assert not marker.exists()
 
 
 def test_malicious_branch_name_does_not_execute_injected_command(git_repo, tmp_path, notifier):
     marker = tmp_path / "injected_from_branch"
 
-    changed = notifier.get_changed_files(
-        ["toml"],
-        f"development; touch {marker}",
-        "feature/xyz",
-    )
+    from errors import AnalysisError
 
-    assert changed == []
+    with pytest.raises(AnalysisError):
+        notifier.get_changed_files(
+            ["toml"],
+            f"development; touch {marker}",
+            "feature/xyz",
+        )
     assert not marker.exists()
-    assert notifier.get_commit_messages(
-        f"development$(touch {marker})",
-        "feature/xyz",
-    ) == "Error occurred"
+    with pytest.raises(AnalysisError):
+        notifier.get_commit_messages(
+            f"development$(touch {marker})",
+            "feature/xyz",
+        )
     assert not marker.exists()
 
 
@@ -226,10 +229,15 @@ def test_public_functions_handle_timeout_without_hanging(git_repo, notifier, mon
 
     monkeypatch.setattr("git_client.subprocess.run", raise_timeout)
 
-    assert notifier.get_changed_lines("app.toml", "HEAD", "HEAD") == "Diff failed"
+    from errors import AnalysisError
+
+    with pytest.raises(AnalysisError):
+        notifier.get_changed_lines("app.toml", "HEAD", "HEAD")
     assert notifier.get_author("app.toml", 1) == "Unknown"
-    assert notifier.get_changed_files(["toml"], "development", "feature/xyz") == []
-    assert notifier.get_commit_messages("development", "feature/xyz") == "Error occurred"
+    with pytest.raises(AnalysisError):
+        notifier.get_changed_files(["toml"], "development", "feature/xyz")
+    with pytest.raises(AnalysisError):
+        notifier.get_commit_messages("development", "feature/xyz")
 
 
 def test_timeout_configuration_reads_environment(monkeypatch):
@@ -244,10 +252,12 @@ def test_timeout_configuration_reads_environment(monkeypatch):
 
 
 def test_git_errors_do_not_print_command_output(git_repo, notifier, capsys):
-    changes = notifier.get_changed_lines("app.toml", "not-a-commit", "HEAD")
+    from errors import AnalysisError
+
+    with pytest.raises(AnalysisError):
+        notifier.get_changed_lines("app.toml", "not-a-commit", "HEAD")
     captured = capsys.readouterr()
 
-    assert changes == "Diff failed"
     assert "fatal:" not in captured.out
     assert "not-a-commit" not in captured.out
     assert "ambiguous argument" not in captured.out
