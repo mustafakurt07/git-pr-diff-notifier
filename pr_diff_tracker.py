@@ -1,11 +1,12 @@
 import os
 import sys
 import smtplib
-import subprocess
 import re
 
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
+
+from git_client import GitClient, GitClientError
 
 # Configuration (Replace with your SMTP and team emails)
 SMTP_SERVER = os.environ.get("SMTP_SERVER")
@@ -20,10 +21,10 @@ CONFIGURATION_TEAM = os.getenv("CONFIG_REVIEW_TEAM", TEAM_EMAIL)
 
 def get_changed_lines(file_path, base_commit, target_commit):
     try:
-        diff = subprocess.check_output(
-            f'git diff --unified=0 {base_commit}..{target_commit} -- "{file_path}"',
-            shell=True
-        ).decode('utf-8')
+        client = GitClient()
+        base_sha = client.resolve_commit(base_commit)
+        target_sha = client.resolve_commit(target_commit)
+        diff = client.diff_text(base_sha, target_sha, file_path, three_dot=False, unified=0)
 
         if not diff.strip():
             return None
@@ -62,62 +63,65 @@ def get_changed_lines(file_path, base_commit, target_commit):
 
         return '<br>'.join(changed_lines) if changed_lines else ""
 
-    except subprocess.CalledProcessError as e:
-        print(f"Git error ({file_path}): {e.output.decode()}")
+    except GitClientError:
+        print(f"Git error ({file_path}): diff failed")
         return "Diff failed"
-    except Exception as e:
-        print(f"Unexpected error ({file_path}): {str(e)}")
+    except Exception:
+        print(f"Unexpected error ({file_path}): operation failed")
         return "Error occurred"
 
 
 def get_author(file_path, line_number):
     try:
-        output = subprocess.check_output(
-            f'git blame -L {line_number},{line_number} --porcelain -- "{file_path}" | grep "^author "',
-            shell=True
-        ).decode('utf-8').strip()
-        return output.replace("author ", "") if output else "Unknown"
-    except subprocess.CalledProcessError:
+        return GitClient().blame_author(file_path, line_number)
+    except GitClientError:
         return "Unknown"
 
 
 def get_changed_files(extensions, base_branch, current_branch):
     try:
-        files = subprocess.check_output([
-            'git', 'diff', '--name-only', '--diff-filter=MARC',
-            f'origin/{base_branch}...origin/{current_branch}'
-        ]).decode('utf-8').splitlines()
+        client = GitClient()
+        base_sha = client.resolve_origin_branch(base_branch)
+        current_sha = client.resolve_origin_branch(current_branch)
+        files = client.diff_name_only(
+            base_sha, current_sha, diff_filter="MARC", three_dot=True
+        )
 
         valid_files = []
         for f in files:
             if any(f.endswith(ext) for ext in extensions) or "build-logic" in f:
-                diff_output = subprocess.check_output([
-                    'git', 'diff', f'origin/{base_branch}...origin/{current_branch}', '--', f
-                ]).decode('utf-8').strip()
+                diff_output = client.diff_text(
+                    base_sha, current_sha, f, three_dot=True
+                ).strip()
 
-                is_same = subprocess.run(
-                    f'git diff --quiet origin/{base_branch}..origin/{current_branch} -- "{f}"',
-                    shell=True
-                ).returncode == 0
+                is_same = client.diff_is_quiet(
+                    base_sha, current_sha, f, three_dot=False
+                )
 
                 if diff_output and not is_same:
                     valid_files.append(f)
 
         return valid_files
-    except Exception as e:
-        print(f"Error: {str(e)}")
+    except GitClientError:
+        print("Error: git operation failed")
+        return []
+    except Exception:
+        print("Error: git operation failed")
         return []
 
 
 def get_commit_messages(base_branch, current_branch):
     try:
-        messages = subprocess.check_output([
-            'git', 'log', '--pretty=format:%s',
-            f'origin/{base_branch}..origin/{current_branch}'
-        ]).decode('utf-8').splitlines()
+        client = GitClient()
+        base_sha = client.resolve_origin_branch(base_branch)
+        current_sha = client.resolve_origin_branch(current_branch)
+        messages = client.log_subjects(base_sha, current_sha)
         return messages[0] if messages else "No commit message found"
-    except Exception as e:
-        print(f"Failed to get commit messages: {str(e)}")
+    except GitClientError:
+        print("Failed to get commit messages: git operation failed")
+        return "Error occurred"
+    except Exception:
+        print("Failed to get commit messages: git operation failed")
         return "Error occurred"
 
 

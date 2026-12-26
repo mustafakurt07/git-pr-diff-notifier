@@ -29,5 +29,12 @@ This list records current behavior found while adding regression tests. The prod
 
 ## Command execution
 
-17. `get_changed_lines()`, `get_author()`, and the `git diff --quiet` check in `get_changed_files()` build shell command strings with `shell=True`. Branch names, commit hashes, and file paths are interpolated into those strings.
-18. `get_author()` pipes `git blame` through `grep "^author "`. The first matching porcelain line is treated as the author name after stripping the `author ` prefix.
+17. Resolved in Issue #002: Git commands now run through `GitClient` with argument lists, literal pathspecs, validated refs, and no `shell=True`.
+18. Resolved in Issue #002: `get_author()` parses `git blame --porcelain` in Python instead of piping through `grep`.
+
+## Remaining risks after Issue #002
+
+19. Diff comparison semantics are unchanged: file listing still uses three-dot ranges, while the sameness check and line diff still use two-dot ranges.
+20. HTML escaping, SMTP authentication, deleted-file reporting, blame pinning, and rename handling are still open.
+21. `send_email()` still prints SMTP exception text, which can include server details.
+22. Branch names from CI are resolved as `origin/<branch>` after token checks. Unusual but Git-legal branch characters other than leading dashes, `..`, and path separators are still accepted and then resolved to SHAs.
