@@ -65,4 +65,12 @@ The following legacy bugs were fixed and test expectations updated accordingly:
 - File-level changes without textual diff hunks (pure renames/copies, mode changes, binary files, empty files) are preserved and trigger notifications.
 - HTML summaries now include file status, optional similarity score, `old_path → new_path` for renames/copies, and `binary file` / `mode changed` / `no text diff` indicators while preserving privacy-first defaults.
 
+## Issue #008
 
+The following attribution, performance, and safety-limit behaviors are now enforced and tested:
+
+- Scan attribution uses commit-pinned batch `git blame --porcelain <sha> -- <path>` exclusively (`head_sha` + `new_path` for added lines; `merge_base_sha` + `old_path` for deleted lines) and ignores dirty working trees, detached `HEAD`, and alternate branch checkouts.
+- Deleted lines are rendered in detailed HTML reports as `Line N Deleted (previously authored by <author>)` rather than `Deleted by <author>`.
+- Default summary-only mode performs zero `git blame` and zero `git log` subprocess calls.
+- Scan-scoped `BlameCache` caches parsed blame results by `(repository_path, commit_sha, path)` and propagates real Git/timeout/limit failures as `AnalysisError` rather than masking them as `"Unknown"`.
+- Copy detection (`PR_COPY_DETECTION`, `PR_RENAME_THRESHOLD`, `PR_COPY_THRESHOLD`) and size limits (`GIT_MAX_OUTPUT_BYTES`, `PR_MAX_CHANGED_FILES`, `PR_MAX_DIFF_BYTES`, `PR_MAX_DIFF_LINES`, `PR_MAX_REPORT_BYTES`) fail explicitly with exit code `2` (invalid config) or `3` (limit exceeded) without silent truncation.

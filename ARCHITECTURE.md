@@ -91,4 +91,14 @@ Diff discovery now uses NUL-delimited `git diff --name-status -z --diff-filter=A
 - `FileChange` now records `status`, `old_path`, `new_path`, `similarity`, `is_binary`, and `has_mode_change`. File-level changes with zero textual hunks (pure renames, pure copies, mode changes, binary files, empty added/deleted files) are preserved and reported in HTML summaries instead of being discarded.
 - Commit-pinned batch blame remains scoped to Issue #008.
 
+## Issue #008: commit-pinned batch blame and performance optimization
 
+Author attribution in `core/attribution.py` now uses immutable `ScanContext` commit SHAs exclusively (`git blame --no-textconv --porcelain <commit_sha> -- <path>`), never the working tree or implicit `HEAD`:
+
+- Added lines (`+`) resolve against `(context.head_sha, entry.new_path)`.
+- Deleted lines (`-`) resolve historical attribution against `(context.merge_base_sha, entry.old_path)` and render in HTML as `Deleted (previously authored by <author>)` so the original author is never misrepresented as the person who deleted the line.
+- `BlameCache` caches parsed porcelain line maps per scan keyed by `(abspath(repository_path), commit_sha, path)`, replacing per-line blame subprocesses with at most one blame call per `(repo, commit, path)` and zero blame calls for zero-hunk files.
+- Default summary-only mode skips both `git blame` and `git log` commit-subject lookups completely.
+- Missing line/author attribution gracefully returns `"Unknown"`, while Git timeouts, output limit violations, and blame command errors propagate as typed `AnalysisError` / `AnalysisLimitError` (exit 3) without being masked.
+- Copy detection mode (`PR_COPY_DETECTION`: `harder` default, `modified`, `off`) and similarity thresholds (`PR_RENAME_THRESHOLD`, `PR_COPY_THRESHOLD`) are configurable via environment variables and CLI options while preserving `-M50% -C50% --find-copies-harder` defaults.
+- Configurable safety limits (`GIT_MAX_OUTPUT_BYTES`, `PR_MAX_CHANGED_FILES`, `PR_MAX_DIFF_BYTES`, `PR_MAX_DIFF_LINES`, `PR_MAX_REPORT_BYTES`) enforce bounded streaming reads in `GitClient._run()` and fail explicitly with exit code 3 instead of silently truncating security-relevant results.

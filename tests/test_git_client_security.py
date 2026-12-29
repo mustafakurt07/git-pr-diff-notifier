@@ -231,7 +231,7 @@ def test_public_functions_handle_timeout_without_hanging(git_repo, notifier, mon
     def raise_timeout(*args, **kwargs):
         raise subprocess.TimeoutExpired(cmd=args[0] if args else "git", timeout=0.1)
 
-    monkeypatch.setattr("pr_diff_notifier.core.git_client.subprocess.run", raise_timeout)
+    monkeypatch.setattr("pr_diff_notifier.core.git_client.subprocess.Popen", raise_timeout)
 
     with pytest.raises(AnalysisError):
         notifier.get_changed_lines("app.toml", "HEAD", "HEAD")

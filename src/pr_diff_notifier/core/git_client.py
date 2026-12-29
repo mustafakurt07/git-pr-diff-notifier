@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import os
 import re
+import selectors
 import subprocess
+import time
 from collections.abc import Iterable, Sequence
 from pathlib import Path
 
@@ -10,12 +12,22 @@ from pr_diff_notifier.core.errors import GitError
 from pr_diff_notifier.core.models import ChangedFileEntry, FileChangeStatus
 
 DEFAULT_TIMEOUT_SECONDS = 30.0
+DEFAULT_MAX_OUTPUT_BYTES = 10 * 1024 * 1024
 DEFAULT_DIFF_FILTER = "AMDRCT"
 DEFAULT_RENAME_THRESHOLD = 50
 DEFAULT_COPY_THRESHOLD = 50
 DEFAULT_FIND_COPIES_HARDER = True
 
+COPY_DETECTION_HARDER = "harder"
+COPY_DETECTION_MODIFIED = "modified"
+COPY_DETECTION_OFF = "off"
+DEFAULT_COPY_DETECTION = COPY_DETECTION_HARDER
+VALID_COPY_DETECTION_MODES = frozenset(
+    {COPY_DETECTION_HARDER, COPY_DETECTION_MODIFIED, COPY_DETECTION_OFF}
+)
+
 SHA_PATTERN = re.compile(r"\A[0-9a-f]{40}([0-9a-f]{24})?\Z")
+_READ_CHUNK_BYTES = 65536
 
 
 class GitClientError(GitError):
@@ -24,6 +36,10 @@ class GitClientError(GitError):
 
 class GitTimeoutError(GitClientError):
     default_message = "Git command timed out."
+
+
+class GitOutputLimitError(GitClientError):
+    default_message = "Git output exceeded configured size limit."
 
 
 class GitRefNotFoundError(GitClientError):
@@ -50,6 +66,20 @@ def read_timeout_seconds(raw_value: object = None) -> float:
     if timeout <= 0:
         return DEFAULT_TIMEOUT_SECONDS
     return timeout
+
+
+def read_max_output_bytes(raw_value: object = None) -> int:
+    if raw_value is None:
+        raw_value = os.environ.get("GIT_MAX_OUTPUT_BYTES")
+    if raw_value is None or str(raw_value).strip() == "":
+        return DEFAULT_MAX_OUTPUT_BYTES
+    try:
+        limit = int(str(raw_value).strip())
+    except (TypeError, ValueError):
+        return DEFAULT_MAX_OUTPUT_BYTES
+    if limit <= 0:
+        return DEFAULT_MAX_OUTPUT_BYTES
+    return limit
 
 
 def validate_ref_token(ref: object) -> str:
@@ -98,6 +128,15 @@ def validate_similarity_threshold(value: object) -> int:
     if not (0 <= value <= 100):
         raise GitClientError("Invalid similarity threshold")
     return value
+
+
+def validate_copy_detection_mode(mode: object) -> str:
+    if not isinstance(mode, str):
+        raise GitClientError("Invalid copy detection mode")
+    normalized = mode.strip().lower()
+    if normalized not in VALID_COPY_DETECTION_MODES:
+        raise GitClientError("Invalid copy detection mode")
+    return normalized
 
 
 def parse_name_status_z(output: str) -> list[ChangedFileEntry]:
@@ -163,16 +202,44 @@ def parse_name_status_z(output: str) -> list[ChangedFileEntry]:
     return entries
 
 
+def _resolve_copy_flags(
+    copy_threshold: int,
+    copy_detection: str,
+    find_copies_harder: bool | None,
+) -> list[str]:
+    if find_copies_harder is not None:
+        effective_mode = COPY_DETECTION_HARDER if find_copies_harder else COPY_DETECTION_MODIFIED
+    else:
+        effective_mode = validate_copy_detection_mode(copy_detection)
+
+    if effective_mode == COPY_DETECTION_OFF:
+        return []
+    safe_copy = validate_similarity_threshold(copy_threshold)
+    flags = [f"-C{safe_copy}%"]
+    if effective_mode == COPY_DETECTION_HARDER:
+        flags.append("--find-copies-harder")
+    return flags
+
+
 class GitClient:
     def __init__(
         self,
         cwd: str | Path | None = None,
         timeout: float | None = None,
         git_bin: str = "git",
+        max_output_bytes: int | None = None,
     ) -> None:
         self.cwd = str(cwd) if cwd is not None else None
         self.timeout = read_timeout_seconds() if timeout is None else float(timeout)
         self.git_bin = git_bin
+        resolved_max = (
+            read_max_output_bytes()
+            if max_output_bytes is None
+            else int(max_output_bytes)
+        )
+        if resolved_max <= 0:
+            raise GitClientError("Invalid Git output limit")
+        self.max_output_bytes = resolved_max
 
     def resolve_commit(self, ref: str) -> str:
         safe_ref = validate_ref_token(ref)
@@ -180,7 +247,7 @@ class GitClient:
             stdout = self._stdout(
                 ["rev-parse", "--verify", "--end-of-options", safe_ref + "^{commit}"]
             )
-        except GitTimeoutError:
+        except (GitTimeoutError, GitOutputLimitError):
             raise
         except GitClientError as exc:
             raise GitRefNotFoundError("Git reference was not found") from exc
@@ -209,7 +276,7 @@ class GitClient:
         head = self._require_sha(head_sha)
         try:
             stdout = self._stdout(["merge-base", base, head])
-        except GitTimeoutError:
+        except (GitTimeoutError, GitOutputLimitError):
             raise
         except GitClientError as exc:
             if self.is_shallow_repository():
@@ -230,7 +297,7 @@ class GitClient:
         try:
             self._stdout(["symbolic-ref", "-q", "HEAD"])
             return False
-        except GitTimeoutError:
+        except (GitTimeoutError, GitOutputLimitError):
             raise
         except GitClientError:
             return True
@@ -243,11 +310,11 @@ class GitClient:
         diff_filter: str = DEFAULT_DIFF_FILTER,
         rename_threshold: int = DEFAULT_RENAME_THRESHOLD,
         copy_threshold: int = DEFAULT_COPY_THRESHOLD,
-        find_copies_harder: bool = DEFAULT_FIND_COPIES_HARDER,
+        copy_detection: str = DEFAULT_COPY_DETECTION,
+        find_copies_harder: bool | None = None,
     ) -> list[ChangedFileEntry]:
         revision_range = self._revision_range(base_sha, target_sha)
         safe_rename = validate_similarity_threshold(rename_threshold)
-        safe_copy = validate_similarity_threshold(copy_threshold)
         command = [
             "diff",
             "--name-status",
@@ -255,11 +322,10 @@ class GitClient:
             "--no-ext-diff",
             "--no-textconv",
             f"-M{safe_rename}%",
-            f"-C{safe_copy}%",
+            *_resolve_copy_flags(copy_threshold, copy_detection, find_copies_harder),
+            f"--diff-filter={diff_filter}",
+            revision_range,
         ]
-        if find_copies_harder:
-            command.append("--find-copies-harder")
-        command.extend([f"--diff-filter={diff_filter}", revision_range])
         stdout = self._stdout(command)
         return parse_name_status_z(stdout)
 
@@ -273,7 +339,9 @@ class GitClient:
         old_path: str | None = None,
         rename_threshold: int = DEFAULT_RENAME_THRESHOLD,
         copy_threshold: int = DEFAULT_COPY_THRESHOLD,
-        find_copies_harder: bool = DEFAULT_FIND_COPIES_HARDER,
+        copy_detection: str = DEFAULT_COPY_DETECTION,
+        find_copies_harder: bool | None = None,
+        max_output_bytes: int | None = None,
     ) -> str:
         revision_range = self._revision_range(base_sha, target_sha)
         command = ["diff", "--no-ext-diff", "--no-textconv"]
@@ -284,31 +352,57 @@ class GitClient:
         if old_path is not None and old_path != safe_path:
             safe_old = validate_pathspec(old_path)
             safe_rename = validate_similarity_threshold(rename_threshold)
-            safe_copy = validate_similarity_threshold(copy_threshold)
-            command.extend([f"-M{safe_rename}%", f"-C{safe_copy}%"])
-            if find_copies_harder:
-                command.append("--find-copies-harder")
+            command.append(f"-M{safe_rename}%")
+            command.extend(
+                _resolve_copy_flags(copy_threshold, copy_detection, find_copies_harder)
+            )
             command.extend([revision_range, "--", safe_old, safe_path])
         else:
             command.extend([revision_range, "--", safe_path])
 
-        _, stdout = self._run(command, decode_errors="replace")
+        _, stdout = self._run(
+            command,
+            decode_errors="replace",
+            max_output_bytes=max_output_bytes,
+        )
         return stdout
 
-    def blame_author(self, path: str, line_number: int) -> str:
+    def blame_file_porcelain(self, commit_sha: str, path: str) -> str:
+        sha = self._require_sha(commit_sha)
         safe_path = validate_pathspec(path)
-        safe_line = validate_line_number(line_number)
-        stdout = self._stdout(
+        _, stdout = self._run(
             [
                 "blame",
                 "--no-textconv",
-                "-L",
-                f"{safe_line},{safe_line}",
                 "--porcelain",
+                sha,
                 "--",
                 safe_path,
-            ]
+            ],
+            decode_errors="replace",
         )
+        return stdout
+
+    def blame_author(
+        self,
+        path: str,
+        line_number: int,
+        *,
+        commit_sha: str | None = None,
+    ) -> str:
+        safe_path = validate_pathspec(path)
+        safe_line = validate_line_number(line_number)
+        command = [
+            "blame",
+            "--no-textconv",
+            "-L",
+            f"{safe_line},{safe_line}",
+            "--porcelain",
+        ]
+        if commit_sha is not None:
+            command.append(self._require_sha(commit_sha))
+        command.extend(["--", safe_path])
+        _, stdout = self._run(command, decode_errors="replace")
         for line in stdout.splitlines():
             if line.startswith("author "):
                 author = line[len("author "):]
@@ -341,6 +435,7 @@ class GitClient:
         args: Sequence[str],
         allowed_returncodes: tuple[int, ...] = (0,),
         decode_errors: str = "strict",
+        max_output_bytes: int | None = None,
     ) -> tuple[int, str]:
         command = [
             self.git_bin,
@@ -349,29 +444,80 @@ class GitClient:
             "diff.external=",
             *args,
         ]
+        byte_limit = self.max_output_bytes if max_output_bytes is None else int(max_output_bytes)
+        if byte_limit <= 0:
+            raise GitClientError("Invalid Git output limit")
+
+        deadline = time.monotonic() + self.timeout
+        chunks: list[bytes] = []
+        total_bytes = 0
+        exceeded_limit = False
+
         try:
-            completed = subprocess.run(
+            with subprocess.Popen(
                 command,
                 cwd=self.cwd,
                 env=self._environment(),
-                capture_output=True,
-                timeout=self.timeout,
-                check=False,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
                 shell=False,
-            )
+            ) as process:
+                assert process.stdout is not None
+                selector = selectors.DefaultSelector()
+                try:
+                    selector.register(process.stdout, selectors.EVENT_READ)
+                    while True:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            process.kill()
+                            process.wait()
+                            raise GitTimeoutError("Git command timed out")
+
+                        events = selector.select(timeout=remaining)
+                        if not events:
+                            process.kill()
+                            process.wait()
+                            raise GitTimeoutError("Git command timed out")
+
+                        data = os.read(process.stdout.fileno(), _READ_CHUNK_BYTES)
+                        if not data:
+                            break
+                        total_bytes += len(data)
+                        if total_bytes > byte_limit:
+                            exceeded_limit = True
+                            process.kill()
+                            process.wait()
+                            break
+                        chunks.append(data)
+                finally:
+                    selector.close()
+
+                if exceeded_limit:
+                    raise GitOutputLimitError("Git output exceeded configured size limit.")
+
+                remaining = max(0.0, deadline - time.monotonic())
+                try:
+                    returncode = process.wait(timeout=remaining)
+                except subprocess.TimeoutExpired as exc:
+                    process.kill()
+                    process.wait()
+                    raise GitTimeoutError("Git command timed out") from exc
+        except (GitTimeoutError, GitOutputLimitError):
+            raise
         except subprocess.TimeoutExpired as exc:
             raise GitTimeoutError("Git command timed out") from exc
         except OSError as exc:
             raise GitClientError("Git command failed") from exc
 
-        if completed.returncode not in allowed_returncodes:
+        if returncode not in allowed_returncodes:
             raise GitClientError("Git command failed")
 
+        raw_stdout = b"".join(chunks)
         try:
-            stdout = completed.stdout.decode("utf-8", errors=decode_errors)
+            stdout = raw_stdout.decode("utf-8", errors=decode_errors)
         except UnicodeDecodeError as exc:
             raise GitClientError("Git command failed") from exc
-        return completed.returncode, stdout
+        return returncode, stdout
 
     def _environment(self) -> dict[str, str]:
         env = os.environ.copy()

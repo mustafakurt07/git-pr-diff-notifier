@@ -5,6 +5,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
+from pr_diff_notifier.core.config import CopyDetectionConfig
 from pr_diff_notifier.core.git_client import GitClient
 from pr_diff_notifier.core.models import ChangedFileEntry, FileChangeStatus
 
@@ -60,8 +61,8 @@ class ScanContext:
             merge_base_sha=merge_base_sha,
         )
 
-    def client(self) -> GitClient:
-        return GitClient(cwd=self.repository_path)
+    def client(self, *, max_output_bytes: int | None = None) -> GitClient:
+        return GitClient(cwd=self.repository_path, max_output_bytes=max_output_bytes)
 
 
 def normalize_extensions(extensions: Iterable[str]) -> tuple[str, ...]:
@@ -102,10 +103,18 @@ def matches_monitoring_rules(
 def discover_changed_files(
     context: ScanContext,
     extensions: Iterable[str],
+    *,
+    client: GitClient | None = None,
+    copy_detection: CopyDetectionConfig | None = None,
 ) -> list[ChangedFileEntry]:
-    entries = context.client().diff_name_status(
+    git_client = client if client is not None else context.client()
+    copy_cfg = copy_detection if copy_detection is not None else CopyDetectionConfig()
+    entries = git_client.diff_name_status(
         context.merge_base_sha,
         context.head_sha,
+        rename_threshold=copy_cfg.rename_threshold,
+        copy_threshold=copy_cfg.copy_threshold,
+        copy_detection=copy_cfg.mode,
     )
     return [entry for entry in entries if matches_monitoring_rules(entry, extensions)]
 
@@ -113,14 +122,31 @@ def discover_changed_files(
 def list_changed_files(
     context: ScanContext,
     extensions: Iterable[str],
+    *,
+    client: GitClient | None = None,
+    copy_detection: CopyDetectionConfig | None = None,
 ) -> list[str]:
-    return [entry.path for entry in discover_changed_files(context, extensions)]
+    return [
+        entry.path
+        for entry in discover_changed_files(
+            context,
+            extensions,
+            client=client,
+            copy_detection=copy_detection,
+        )
+    ]
 
 
 def diff_file_against_scan(
     context: ScanContext,
     target: ChangedFileEntry | str,
+    *,
+    client: GitClient | None = None,
+    copy_detection: CopyDetectionConfig | None = None,
+    max_output_bytes: int | None = None,
 ) -> str:
+    git_client = client if client is not None else context.client()
+    copy_cfg = copy_detection if copy_detection is not None else CopyDetectionConfig()
     if isinstance(target, ChangedFileEntry):
         if (
             target.status in (FileChangeStatus.RENAMED, FileChangeStatus.COPIED)
@@ -128,27 +154,38 @@ def diff_file_against_scan(
             and target.new_path is not None
             and target.old_path != target.new_path
         ):
-            return context.client().diff_text(
+            return git_client.diff_text(
                 context.merge_base_sha,
                 context.head_sha,
                 target.new_path,
                 unified=0,
                 old_path=target.old_path,
+                rename_threshold=copy_cfg.rename_threshold,
+                copy_threshold=copy_cfg.copy_threshold,
+                copy_detection=copy_cfg.mode,
+                max_output_bytes=max_output_bytes,
             )
-        return context.client().diff_text(
+        return git_client.diff_text(
             context.merge_base_sha,
             context.head_sha,
             target.path,
             unified=0,
+            max_output_bytes=max_output_bytes,
         )
 
-    return context.client().diff_text(
+    return git_client.diff_text(
         context.merge_base_sha,
         context.head_sha,
         target,
         unified=0,
+        max_output_bytes=max_output_bytes,
     )
 
 
-def scan_commit_messages(context: ScanContext) -> list[str]:
-    return context.client().log_subjects(context.merge_base_sha, context.head_sha)
+def scan_commit_messages(
+    context: ScanContext,
+    *,
+    client: GitClient | None = None,
+) -> list[str]:
+    git_client = client if client is not None else context.client()
+    return git_client.log_subjects(context.merge_base_sha, context.head_sha)

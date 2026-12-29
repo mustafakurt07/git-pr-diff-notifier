@@ -35,6 +35,12 @@ class AnalysisError(NotifierError):
     default_message = "Analysis failed."
 
 
+class AnalysisLimitError(AnalysisError):
+    exit_code = EXIT_ANALYSIS
+    category = "analysis"
+    default_message = "Analysis limit exceeded."
+
+
 class RenderingError(NotifierError):
     exit_code = EXIT_ANALYSIS
     category = "rendering"

@@ -90,6 +90,27 @@ def scan_command(
             help="Enable detailed source-line reporting or force privacy-first summary mode.",
         ),
     ] = None,
+    copy_detection: Annotated[
+        str | None,
+        typer.Option(
+            "--copy-detection",
+            help="Copy detection mode: harder, modified, or off (defaults to PR_COPY_DETECTION or harder).",
+        ),
+    ] = None,
+    rename_threshold: Annotated[
+        int | None,
+        typer.Option(
+            "--rename-threshold",
+            help="Rename similarity percentage 0-100 (defaults to PR_RENAME_THRESHOLD or 50).",
+        ),
+    ] = None,
+    copy_threshold: Annotated[
+        int | None,
+        typer.Option(
+            "--copy-threshold",
+            help="Copy similarity percentage 0-100 (defaults to PR_COPY_THRESHOLD or 50).",
+        ),
+    ] = None,
 ) -> None:
     """Scan pull request changes and send a privacy-first email notification."""
     try:
@@ -100,6 +121,9 @@ def scan_command(
             base_branch=base_branch,
             source_branch=source_branch,
             detail_enabled=detail,
+            copy_detection=copy_detection,
+            rename_threshold=rename_threshold,
+            copy_threshold=copy_threshold,
         )
         run_scan_workflow(
             scan_config,

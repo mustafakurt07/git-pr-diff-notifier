@@ -63,6 +63,9 @@ Available `scan` options:
 | `--source-branch TEXT` | Source branch (defaults to `SYSTEM_PULLREQUEST_SOURCEBRANCH` or `HEAD`). |
 | `--commit TEXT` | Head commit SHA (defaults to `BUILD_SOURCEVERSION`). |
 | `--detail` / `--summary` | Opt into detailed line/author/commit reporting or enforce summary mode. |
+| `--copy-detection TEXT` | Copy detection mode: `harder` (default), `modified`, or `off`. |
+| `--rename-threshold INT` | Rename similarity threshold `0..100` (default: `50`). |
+| `--copy-threshold INT` | Copy similarity threshold `0..100` (default: `50`). |
 
 You can also invoke the package via module execution:
 
@@ -88,8 +91,18 @@ All environment variables are read at runtime (not at import time).
 | `SYSTEM_TEAMPROJECT` | No | Project name used in the PR URL. |
 | `BUILD_REPOSITORY_NAME` | No | Repository name used in the PR URL. |
 | `GIT_HOSTNAME` | No | Trusted host for PR links (default: `your-pr-system.com`). |
-| `PR_REPORT_DETAIL` | No | Set to `1`, `true`, `yes`, `on`, or `detailed` to include redacted line diffs, authors, and latest commit subject. |
+| `PR_REPORT_DETAIL` | No | Set to `1`, `true`, `yes`, `on`, or `detailed` to include redacted line diffs, commit-pinned batch blame authors, and latest commit subject. Disabled by default (zero `git blame` and `git log` calls). |
 | `GIT_COMMAND_TIMEOUT` | No | Timeout in seconds for Git commands (default: `30.0`). |
+| `PR_COPY_DETECTION` | No | Copy detection mode: `harder` (`-C --find-copies-harder`, default), `modified` (`-C`), or `off`. |
+| `PR_RENAME_THRESHOLD` | No | Rename similarity threshold `0..100` (default: `50`). |
+| `PR_COPY_THRESHOLD` | No | Copy similarity threshold `0..100` (default: `50`). |
+| `GIT_MAX_OUTPUT_BYTES` | No | Maximum bytes accepted from a single Git subprocess before failing with exit code `3` (default: `10485760`, 10 MiB). |
+| `PR_MAX_CHANGED_FILES` | No | Maximum monitored changed files per scan before failing with exit code `3` (default: `500`). |
+| `PR_MAX_DIFF_BYTES` | No | Maximum bytes accepted for a single file diff before failing with exit code `3` (default: `2097152`, 2 MiB). |
+| `PR_MAX_DIFF_LINES` | No | Maximum total changed lines per scan before failing with exit code `3` (default: `5000`). |
+| `PR_MAX_REPORT_BYTES` | No | Maximum rendered HTML report size in UTF-8 bytes before failing with exit code `3` (default: `524288`, 512 KiB). |
+
+> All limits fail explicitly with exit code `3` rather than silently truncating security-relevant diff or report data.
 
 ### Notification Delivery (SMTP)
 

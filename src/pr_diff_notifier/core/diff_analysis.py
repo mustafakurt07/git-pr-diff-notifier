@@ -3,11 +3,13 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 
+from pr_diff_notifier.core.errors import AnalysisLimitError
 from pr_diff_notifier.core.models import FileChange, FileChangeStatus, LineChange
 
 HUNK_PATTERN = re.compile(r"@@ \-(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 
 AuthorLookup = Callable[[str, int], str]
+LineAuthorResolver = Callable[[str, int], str]
 
 
 def _split_diff_sections(diff: str) -> list[str]:
@@ -75,11 +77,13 @@ def parse_unified_diff(
     diff: str | None,
     author_lookup: AuthorLookup | None = None,
     *,
+    line_author_resolver: LineAuthorResolver | None = None,
     status: FileChangeStatus = FileChangeStatus.MODIFIED,
     old_path: str | None = None,
     new_path: str | None = None,
     similarity: int | None = None,
     allow_empty: bool = False,
+    max_diff_lines: int | None = None,
 ) -> FileChange | None:
     if diff is None or not str(diff).strip():
         if not allow_empty:
@@ -122,7 +126,17 @@ def parse_unified_diff(
             continue
 
         if raw_line.startswith("-"):
-            author = _lookup_author(author_lookup, file_path, new_line_num)
+            if max_diff_lines is not None and len(lines) >= max_diff_lines:
+                raise AnalysisLimitError(
+                    "Unable to scan: diff size exceeded configured limit."
+                )
+            author = _resolve_author(
+                line_author_resolver=line_author_resolver,
+                author_lookup=author_lookup,
+                file_path=file_path,
+                kind="deleted",
+                line_number=old_line_num,
+            )
             lines.append(
                 LineChange(
                     kind="deleted",
@@ -133,7 +147,17 @@ def parse_unified_diff(
             )
             old_line_num += 1
         elif raw_line.startswith("+"):
-            author = _lookup_author(author_lookup, file_path, new_line_num)
+            if max_diff_lines is not None and len(lines) >= max_diff_lines:
+                raise AnalysisLimitError(
+                    "Unable to scan: diff size exceeded configured limit."
+                )
+            author = _resolve_author(
+                line_author_resolver=line_author_resolver,
+                author_lookup=author_lookup,
+                file_path=file_path,
+                kind="added",
+                line_number=new_line_num,
+            )
             lines.append(
                 LineChange(
                     kind="added",
@@ -159,11 +183,16 @@ def parse_unified_diff(
     )
 
 
-def _lookup_author(
+def _resolve_author(
+    *,
+    line_author_resolver: LineAuthorResolver | None,
     author_lookup: AuthorLookup | None,
     file_path: str,
+    kind: str,
     line_number: int,
 ) -> str | None:
-    if author_lookup is None:
-        return None
-    return author_lookup(file_path, line_number)
+    if line_author_resolver is not None:
+        return line_author_resolver(kind, line_number)
+    if author_lookup is not None:
+        return author_lookup(file_path, line_number)
+    return None

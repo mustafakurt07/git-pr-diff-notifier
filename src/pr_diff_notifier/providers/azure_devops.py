@@ -4,7 +4,9 @@ import os
 from collections.abc import Iterable, Mapping
 
 from pr_diff_notifier.core.config import (
+    CopyDetectionConfig,
     ScanConfig,
+    ScanLimits,
     parse_extensions,
     validate_scan_environment,
 )
@@ -30,6 +32,14 @@ def load_azure_devops_scan(
     base_branch: str | None = None,
     source_branch: str | None = None,
     detail_enabled: bool | None = None,
+    copy_detection: str | None = None,
+    rename_threshold: int | None = None,
+    copy_threshold: int | None = None,
+    max_git_output_bytes: int | None = None,
+    max_changed_files: int | None = None,
+    max_diff_bytes: int | None = None,
+    max_diff_lines: int | None = None,
+    max_report_bytes: int | None = None,
 ) -> tuple[ScanConfig, PullRequestMetadata]:
     source_env = os.environ if env is None else env
     repo_dir, resolved_commit = validate_scan_environment(
@@ -62,6 +72,20 @@ def load_azure_devops_scan(
         if detail_enabled is not None
         else is_detailed_report(env=source_env)
     )
+    copy_config = CopyDetectionConfig.from_env(
+        source_env,
+        mode=copy_detection,
+        rename_threshold=rename_threshold,
+        copy_threshold=copy_threshold,
+    )
+    limits = ScanLimits.from_env(
+        source_env,
+        max_git_output_bytes=max_git_output_bytes,
+        max_changed_files=max_changed_files,
+        max_diff_bytes=max_diff_bytes,
+        max_diff_lines=max_diff_lines,
+        max_report_bytes=max_report_bytes,
+    )
 
     trusted_hosts = frozenset(
         trusted_report_hosts(
@@ -84,6 +108,8 @@ def load_azure_devops_scan(
         source_branch=resolved_source,
         extensions=parse_extensions(extensions),
         detail_enabled=resolved_detail,
+        copy_detection=copy_config,
+        limits=limits,
     )
     metadata = PullRequestMetadata(
         title=pr_title,

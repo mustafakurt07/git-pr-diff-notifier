@@ -20,13 +20,19 @@ from pr_diff_notifier.security.privacy import (
 def render_html_report(
     report: PullRequestReport,
     trusted_hosts: Iterable[str],
+    *,
+    max_report_bytes: int | None = None,
 ) -> str:
     try:
-        return _render_html_report(report, trusted_hosts)
+        rendered = _render_html_report(report, trusted_hosts)
     except RenderingError:
         raise
     except Exception as exc:
         raise RenderingError("Report rendering failed.") from exc
+
+    if max_report_bytes is not None and len(rendered.encode("utf-8")) > max_report_bytes:
+        raise RenderingError("Report size exceeded configured limit.")
+    return rendered
 
 
 def _render_html_report(
@@ -117,14 +123,16 @@ def _render_line_change(line: LineChange) -> str:
     author = escape_html(line.author) if line.author else ""
     if line.kind == "deleted":
         label = f"Line {line.line_number} Deleted"
+        if author:
+            label = f"{label} (previously authored by {author})"
         color = "red"
         marker = "🔴"
     else:
         label = f"Line {line.line_number} Added"
+        if author:
+            label = f"{label} by {author}"
         color = "green"
         marker = "🟢"
-    if author:
-        label = f"{label} by {author}"
     return (
         f'<span style="color: {color};">{marker} {label}:</span> '
         f'<span style="color: black;">{content}</span>'
