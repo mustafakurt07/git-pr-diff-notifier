@@ -21,10 +21,6 @@ DEFAULT_MAX_DIFF_BYTES = 2 * 1024 * 1024
 DEFAULT_MAX_DIFF_LINES = 5000
 DEFAULT_MAX_REPORT_BYTES = 512 * 1024
 
-SCAN_REQUIRED = (
-    "BUILD_REPOSITORY_LOCALPATH",
-    "BUILD_SOURCEVERSION",
-)
 NOTIFICATION_REQUIRED = (
     "SMTP_SERVER",
     "SMTP_PORT",
@@ -219,6 +215,8 @@ class ScanConfig:
     operator_rule_ids: frozenset[str] = frozenset()
     operator_global_exclude: tuple[str, ...] = ()
     dry_run: bool = False
+    notify_enabled: bool = True
+    scan_context: object | None = None
 
 
 @dataclass(frozen=True)
@@ -246,24 +244,13 @@ class SmtpConfig:
         )
 
 
-def validate_scan_environment(
-    env: Mapping[str, str] | None = None,
-    *,
-    repository_path: str | None = None,
-    commit_hash: str | None = None,
-) -> tuple[str, str]:
-    source_env = os.environ if env is None else env
-    repo_dir = (
-        repository_path
-        if repository_path is not None
-        else source_env.get("BUILD_REPOSITORY_LOCALPATH")
-    )
-    commit = commit_hash if commit_hash is not None else source_env.get("BUILD_SOURCEVERSION")
-    if not repo_dir or not commit:
-        raise ConfigurationError("Missing required environment variables.")
-    if not os.path.isdir(repo_dir):
+def validate_repository_path(repository_path: str | None) -> str:
+    if not repository_path or not str(repository_path).strip():
+        raise ConfigurationError("Missing required repository path.")
+    resolved = os.path.abspath(str(repository_path))
+    if not os.path.isdir(resolved):
         raise ConfigurationError("Repository path is not available.")
-    return repo_dir, commit
+    return resolved
 
 
 def validate_notification_environment(env: Mapping[str, str] | None = None) -> int:

@@ -42,6 +42,14 @@ class GitOutputLimitError(GitClientError):
     default_message = "Git output exceeded configured size limit."
 
 
+class GitNotFoundError(GitClientError):
+    default_message = "Git executable is not available."
+
+
+class GitRepositoryError(GitClientError):
+    default_message = "Path is not a valid Git repository."
+
+
 class GitRefNotFoundError(GitClientError):
     default_message = "Git reference was not found."
 
@@ -247,7 +255,7 @@ class GitClient:
             stdout = self._stdout(
                 ["rev-parse", "--verify", "--end-of-options", safe_ref + "^{commit}"]
             )
-        except (GitTimeoutError, GitOutputLimitError):
+        except (GitNotFoundError, GitTimeoutError, GitOutputLimitError):
             raise
         except GitClientError as exc:
             raise GitRefNotFoundError("Git reference was not found") from exc
@@ -276,7 +284,7 @@ class GitClient:
         head = self._require_sha(head_sha)
         try:
             stdout = self._stdout(["merge-base", base, head])
-        except (GitTimeoutError, GitOutputLimitError):
+        except (GitNotFoundError, GitTimeoutError, GitOutputLimitError):
             raise
         except GitClientError as exc:
             if self.is_shallow_repository():
@@ -297,7 +305,7 @@ class GitClient:
         try:
             self._stdout(["symbolic-ref", "-q", "HEAD"])
             return False
-        except (GitTimeoutError, GitOutputLimitError):
+        except (GitNotFoundError, GitTimeoutError, GitOutputLimitError):
             raise
         except GitClientError:
             return True
@@ -454,6 +462,16 @@ class GitClient:
         )
         return content
 
+    def ensure_repository(self) -> None:
+        try:
+            git_dir = self._stdout(["rev-parse", "--git-dir"]).strip()
+        except (GitNotFoundError, GitTimeoutError, GitOutputLimitError):
+            raise
+        except GitClientError as exc:
+            raise GitRepositoryError("Path is not a valid Git repository.") from exc
+        if not git_dir:
+            raise GitRepositoryError("Path is not a valid Git repository.")
+
     def _revision_range(self, base_sha: str, target_sha: str) -> str:
         base = self._require_sha(base_sha)
         target = self._require_sha(target_sha)
@@ -540,10 +558,12 @@ class GitClient:
                     process.kill()
                     process.wait()
                     raise GitTimeoutError("Git command timed out") from exc
-        except (GitTimeoutError, GitOutputLimitError):
+        except (GitTimeoutError, GitOutputLimitError, GitNotFoundError):
             raise
         except subprocess.TimeoutExpired as exc:
             raise GitTimeoutError("Git command timed out") from exc
+        except FileNotFoundError as exc:
+            raise GitNotFoundError("Git executable is not available.") from exc
         except OSError as exc:
             raise GitClientError("Git command failed") from exc
 

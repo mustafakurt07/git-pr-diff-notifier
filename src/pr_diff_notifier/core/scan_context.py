@@ -27,6 +27,7 @@ class ScanContext:
     ) -> ScanContext:
         repo_path = os.path.abspath(str(repository_path) if repository_path else os.getcwd())
         git_client = client or GitClient(cwd=repo_path)
+        git_client.ensure_repository()
         base_sha = git_client.resolve_commit(base_ref)
         head_sha = git_client.resolve_commit(head_ref)
         merge_base_sha = git_client.merge_base(base_sha, head_sha)
@@ -48,6 +49,7 @@ class ScanContext:
     ) -> ScanContext:
         repo_path = os.path.abspath(str(repository_path) if repository_path else os.getcwd())
         git_client = client or GitClient(cwd=repo_path)
+        git_client.ensure_repository()
         base_sha = git_client.resolve_branch_tip(base_branch)
         if head_commit:
             head_sha = git_client.resolve_commit(head_commit)

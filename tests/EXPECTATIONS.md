@@ -95,3 +95,14 @@ The following policy evaluation, enforcement, and reporting behaviors are verifi
 - `--dry-run` evaluates policies and validates rendered reports without sending notifications (0 SMTP calls) while still returning exit code `1` on blocking violations.
 - Policy bypass attempts via PR-head edits or repository overrides of operator rules/exclusions are blocked.
 - Repositories without policy configuration retain full backward compatibility (no Policy Evaluation section in HTML reports).
+
+## Issue #011
+
+The following platform-independent local Git provider behaviors are verified:
+
+- `Provider` protocol conformance (`LocalGitProvider`, `AzureDevOpsProvider`), immutable `ProviderContext`, and complete absence of provider-specific hosting environment variable parsing inside `pr_diff_notifier.core`.
+- Explicit `--provider local|azure-devops|auto` selection and auto-detection, including the local CLI workflow `pr-diff-notifier scan --provider local --repo-path . --base main --head HEAD --dry-run` with zero hosting or SMTP environment variables.
+- Resolution of local branches, remote-tracking branches (`origin/main`), full/short commit SHAs, lightweight/annotated tags, and detached `HEAD` once into immutable `ScanContext` SHAs without silent ref substitution.
+- Strictly read-only local execution with zero network or mutating Git commands (`fetch`, `pull`, `push`, `ls-remote`, `checkout`, etc.) and untouched dirty working trees.
+- Local scans skip SMTP validation/delivery unless `--notify` is passed (and `--dry-run` overrides `--notify`).
+- Trusted-base `.pr-diff-notifier.yml` loading from resolved `base_sha`, blocking policy violations (exit `1`), precedence/privacy protection, and typed error handling for missing Git (`GitNotFoundError`), invalid repositories (`GitRepositoryError`), missing refs, shallow clones, and unrelated histories, alongside full Azure DevOps and `pr_diff_tracker.py` backward compatibility.

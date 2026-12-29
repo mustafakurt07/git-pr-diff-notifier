@@ -54,35 +54,47 @@ pr-diff-notifier validate
 pr-diff-notifier validate --config examples/mobile.pr-diff-notifier.yml
 ```
 
-Run a pull request scan using Azure DevOps environment variables (auto-discovers `.pr-diff-notifier.yml` from the trusted base branch when present):
+Run a platform-independent **local Git scan** (no Azure DevOps, GitHub, GitLab, or SMTP configuration required, strictly read-only with zero network access):
+
+```bash
+pr-diff-notifier scan --provider local --repo-path . --base main --head HEAD --dry-run
+pr-diff-notifier scan --provider local --repo-path /path/to/repo --base origin/main --head feature/auth
+pr-diff-notifier scan --provider local --repo-path . --base v1.0.0 --head HEAD
+```
+
+Local scans support local branches, remote-tracking branches (`origin/main`), commit SHAs, lightweight/annotated tags, and detached `HEAD`. Explicit refs are resolved strictly once to immutable SHAs and are never silently substituted with another branch. Notification delivery is disabled by default for local scans; pass `--notify` (with SMTP env vars configured) to deliver email notifications explicitly.
+
+Run a pull request scan using Azure DevOps environment variables (auto-detected with `--provider auto`, or explicit with `--provider azure-devops`, auto-discovering `.pr-diff-notifier.yml` from the trusted base commit):
 
 ```bash
 pr-diff-notifier scan
-pr-diff-notifier scan --config /etc/pr-diff-notifier/policy.yml
+pr-diff-notifier scan --provider azure-devops --config /etc/pr-diff-notifier/policy.yml
 ```
 
 Override extensions or scan parameters explicitly:
 
 ```bash
 pr-diff-notifier scan --extensions "kts,gradle,pro,toml"
-pr-diff-notifier scan --repo-path /path/to/repo --base-branch main --commit <sha> --detail
+pr-diff-notifier scan --provider local --repo-path /path/to/repo --base main --head <sha> --detail
 ```
 
 Available `scan` options:
 
 | Option | Description |
 | --- | --- |
+| `-p`, `--provider TEXT` | Diff provider: `local`, `azure-devops`, or `auto` (default: `auto`). |
 | `-c`, `--config PATH` | Optional YAML configuration path (trusted operator file outside repo, or repo-relative path resolved strictly from the trusted base commit). |
 | `-e`, `--extensions TEXT` | Comma-separated file suffixes to scan (default: `toml,kts,gradle,pro`). |
-| `--repo-path TEXT` | Local repository path (defaults to `BUILD_REPOSITORY_LOCALPATH`). |
-| `--base-branch TEXT` | Target base branch (defaults to `SYSTEM_PULLREQUEST_TARGETBRANCH` or `development`). |
-| `--source-branch TEXT` | Source branch (defaults to `SYSTEM_PULLREQUEST_SOURCEBRANCH` or `HEAD`). |
-| `--commit TEXT` | Head commit SHA (defaults to `BUILD_SOURCEVERSION`). |
+| `--repo-path TEXT` | Local repository path (defaults to `.` for `local` provider or `BUILD_REPOSITORY_LOCALPATH` for `azure-devops`). |
+| `--base`, `--base-branch TEXT` | Target base Git ref: local branch, remote-tracking branch, tag, or commit SHA (required for `local` unless set in operator YAML; defaults to `SYSTEM_PULLREQUEST_TARGETBRANCH` or `development` for `azure-devops`). |
+| `--head`, `--commit TEXT` | Head Git ref or commit SHA (defaults to `HEAD` for `local` provider or `BUILD_SOURCEVERSION` for `azure-devops`). |
+| `--source-branch TEXT` | Source branch label (defaults to `SYSTEM_PULLREQUEST_SOURCEBRANCH` or `HEAD`). |
 | `--detail` / `--summary` | Opt into detailed line/author/commit reporting or enforce summary mode. |
 | `--copy-detection TEXT` | Copy detection mode: `harder` (default), `modified`, or `off`. |
 | `--rename-threshold INT` | Rename similarity threshold `0..100` (default: `50`). |
 | `--copy-threshold INT` | Copy similarity threshold `0..100` (default: `50`). |
-| `--dry-run` | Evaluate policies and render report without delivering notifications (no SMTP required). |
+| `--notify` / `--no-notify` | Explicitly enable or disable notification delivery (defaults to disabled for `local`, enabled for `azure-devops`). |
+| `--dry-run` | Evaluate policies and render report without delivering notifications (no SMTP required; overrides `--notify`). |
 
 You can also invoke the package via module execution:
 
@@ -183,11 +195,12 @@ When a trusted YAML configuration defines `rules`, `PolicyEngine` deterministica
 ## Implemented Capabilities vs. Planned Integrations
 
 - **Implemented today:**
+  - Platform-independent `LocalGitProvider` (`--provider local`, read-only, zero network/CI/SMTP requirements, local branches, remote-tracking branches, commit SHAs, tags, and detached `HEAD`)
   - Hardened Git scanning (`merge_base..head`, `A/M/D/R/C/T`, commit-pinned batch blame, strict output/diff/report limits)
   - Enterprise YAML configuration (`init`, `validate`, `scan --config`, trusted-base resolution, approved `env:` secret refs)
   - Pure deterministic `PolicyEngine` (`include`/`exclude` globs, `statuses`, `conditions`, severity aggregation, `fail`/`warn`/`notify`/`audit`, routing deduplication, `--dry-run`, exit code `1`)
-  - Privacy-first HTML email reporting with policy findings and SMTP STARTTLS delivery
-  - Azure DevOps CI environment integration and `pr_diff_tracker.py` legacy wrapper
+  - Privacy-first HTML email reporting with policy findings and SMTP STARTTLS delivery (`--notify` opt-in for local scans)
+  - Azure DevOps CI environment integration (`--provider azure-devops` / `auto`) and `pr_diff_tracker.py` legacy wrapper
 - **Planned follow-up integrations (not yet implemented):**
   - Authenticated SMTP (`login()`) and multi-channel delivery transports (Slack, Microsoft Teams, generic webhooks)
   - Additional CI/SCM providers (GitHub Actions, GitLab CI) and automated reviewer / PR comment APIs
@@ -219,9 +232,9 @@ To migrate to the installed CLI:
 src/pr_diff_notifier/
 ├── _version.py          # Single central version source
 ├── cli.py               # Typer CLI entry point (--help, --version, init, validate, scan)
-├── core/                # Config, YAML schema/loader, errors, Git client, scan context, blame, workflow
+├── core/                # Provider-agnostic config, YAML schema/loader, errors, Git client, scan context, blame, workflow
 ├── policies/            # Pure deterministic PolicyEngine, PolicyRule/Finding/Result, ScanDecision
-├── providers/           # CI provider adapters (Azure DevOps)
+├── providers/           # Provider protocol, registry, LocalGitProvider, AzureDevOpsProvider
 ├── reporters/           # Independent report renderers (privacy-first HTML email)
 ├── notifications/       # Delivery backends (SMTP email)
 └── security/            # HTML escaping, secret redaction, URL validation, sanitized logging

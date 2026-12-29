@@ -16,16 +16,26 @@ from pr_diff_notifier.core.config import (
     ScanConfig,
     ScanLimits,
     parse_extensions,
-    validate_scan_environment,
+    validate_repository_path,
 )
-from pr_diff_notifier.core.errors import ConfigurationError
+from pr_diff_notifier.core.errors import AnalysisError, ConfigurationError
 from pr_diff_notifier.core.git_client import (
     GitClient,
     GitClientError,
+    GitMergeBaseError,
+    GitNotFoundError,
     GitOutputLimitError,
     GitRefNotFoundError,
+    GitRepositoryError,
+    GitShallowCloneError,
+    GitTimeoutError,
 )
-from pr_diff_notifier.core.models import ChangedFileEntry, PullRequestMetadata
+from pr_diff_notifier.core.models import (
+    ChangedFileEntry,
+    ProviderContext,
+    PullRequestMetadata,
+)
+from pr_diff_notifier.core.scan_context import ScanContext
 from pr_diff_notifier.core.yaml_schema import (
     DEFAULT_CONFIG_FILENAME,
     MAX_CONFIG_FILE_BYTES,
@@ -36,12 +46,25 @@ from pr_diff_notifier.core.yaml_schema import (
     match_glob_pattern,
     parse_yaml_config,
 )
-from pr_diff_notifier.security.privacy import (
-    build_pr_url,
-    is_detailed_report,
-    trusted_report_hosts,
-    validate_pr_url,
-)
+from pr_diff_notifier.security.privacy import is_detailed_report, validate_pr_url
+
+
+def _format_git_scan_error(error: GitClientError) -> str:
+    if isinstance(error, GitNotFoundError):
+        return "Unable to scan: git executable is not available."
+    if isinstance(error, GitRepositoryError):
+        return "Unable to scan: path is not a valid Git repository."
+    if isinstance(error, GitShallowCloneError):
+        return "Unable to scan: shallow clone does not contain merge base."
+    if isinstance(error, GitRefNotFoundError):
+        return "Unable to scan: required Git reference was not found."
+    if isinstance(error, GitMergeBaseError):
+        return "Unable to scan: merge base could not be resolved."
+    if isinstance(error, GitOutputLimitError):
+        return "Unable to scan: git output exceeded configured size limit."
+    if isinstance(error, GitTimeoutError):
+        return "Unable to scan: git command timed out."
+    return "Unable to scan: git operation failed."
 
 
 @dataclass(frozen=True)
@@ -159,32 +182,20 @@ def _is_path_inside_repo(config_path: Path, repo_dir: Path) -> Path | None:
     try:
         resolved_cfg = config_path.resolve()
         resolved_repo = repo_dir.resolve()
-        relative = resolved_cfg.relative_to(resolved_repo)
-        return relative
+        return resolved_cfg.relative_to(resolved_repo)
     except ValueError:
         return None
 
 
-def load_repository_base_config(
+def load_repository_base_config_from_sha(
     repository_path: str | Path,
-    base_branch: str,
+    base_sha: str,
     *,
     relative_path: str = DEFAULT_CONFIG_FILENAME,
     client: GitClient | None = None,
 ) -> NotifierYamlConfig | None:
-    """Load repository-controlled YAML policy strictly from the trusted base branch tip.
-
-    Never reads from the untrusted PR head commit or the checked-out working tree.
-    """
+    """Load repository-controlled YAML policy strictly from an immutable base commit SHA."""
     git_client = client if client is not None else GitClient(cwd=repository_path)
-    try:
-        base_sha = git_client.resolve_branch_tip(base_branch)
-    except GitRefNotFoundError:
-        # Let ScanContext report missing Git references as AnalysisError (exit 3).
-        return None
-    except GitClientError:
-        return None
-
     posix_rel = Path(relative_path).as_posix()
     try:
         raw_content = git_client.read_blob_text(
@@ -204,6 +215,33 @@ def load_repository_base_config(
     if raw_content is None:
         return None
     return parse_yaml_config(raw_content)
+
+
+def load_repository_base_config(
+    repository_path: str | Path,
+    base_branch: str,
+    *,
+    relative_path: str = DEFAULT_CONFIG_FILENAME,
+    client: GitClient | None = None,
+) -> NotifierYamlConfig | None:
+    """Load repository-controlled YAML policy strictly from the trusted base branch tip.
+
+    Never reads from the untrusted PR head commit or the checked-out working tree.
+    """
+    git_client = client if client is not None else GitClient(cwd=repository_path)
+    try:
+        base_sha = git_client.resolve_branch_tip(base_branch)
+    except GitRefNotFoundError:
+        return None
+    except GitClientError:
+        return None
+
+    return load_repository_base_config_from_sha(
+        repository_path,
+        base_sha,
+        relative_path=relative_path,
+        client=git_client,
+    )
 
 
 def merge_trusted_and_repository_config(
@@ -253,7 +291,6 @@ def merge_trusted_and_repository_config(
     operator_rule_ids = {rule.id for rule in operator_config.rules}
     merged_rules = list(operator_config.rules)
     for rule in repository_config.rules:
-        # Operator rules with the same ID can never be weakened or replaced by repo rules.
         if rule.id in operator_rule_ids:
             continue
         filtered_dests = tuple(
@@ -272,84 +309,53 @@ def merge_trusted_and_repository_config(
     )
 
 
-def resolve_yaml_sources(
+def resolve_yaml_sources_from_sha(
     repository_path: str | Path,
-    base_branch: str,
+    base_sha: str,
     *,
-    config_path: str | Path | None = None,
+    operator_config: NotifierYamlConfig | None = None,
+    repo_relative_config: str | None = None,
     client: GitClient | None = None,
 ) -> ResolvedYamlSources:
-    """Resolve operator and repository-base YAML configs with strict trust boundaries.
-
-    - If `config_path` is provided and points OUTSIDE `repository_path`:
-      it is loaded as operator-trusted YAML, and `.pr-diff-notifier.yml` on `base_branch`
-      (if present) is merged without allowing it to override privacy, destinations, or
-      limit ceilings.
-    - If `config_path` is provided and points INSIDE `repository_path`:
-      it is loaded strictly from the trusted `base_branch` commit (never the PR working
-      tree), failing with ConfigurationError if absent from the trusted base commit.
-    - If `config_path` is None:
-      auto-discovers `.pr-diff-notifier.yml` from the trusted `base_branch` commit;
-      absence is normal and falls back cleanly to env/CLI/built-in defaults.
-    """
     repo_root = Path(repository_path)
-    operator_cfg: NotifierYamlConfig | None = None
-    repo_cfg: NotifierYamlConfig | None = None
-
-    if config_path is not None:
-        candidate = Path(config_path)
-        if not candidate.is_absolute():
-            candidate = Path.cwd() / candidate
-        relative_in_repo = _is_path_inside_repo(candidate, repo_root)
-        if relative_in_repo is not None:
-            repo_cfg = load_repository_base_config(
-                repo_root,
-                base_branch,
-                relative_path=relative_in_repo.as_posix(),
-                client=client,
-            )
-            if repo_cfg is None:
-                raise ConfigurationError(
-                    "Configuration file was not found in the trusted base commit."
-                )
-            return ResolvedYamlSources(
-                operator_config=None,
-                repository_config=repo_cfg,
-                effective_config=repo_cfg,
-                source_summary="repository-base",
-            )
-
-        operator_cfg = load_yaml_config_file(candidate)
-        effective_base = (
-            operator_cfg.git.base_branch
-            if base_branch == "development" and operator_cfg.git.base_branch
-            else base_branch
-        )
-        repo_cfg = load_repository_base_config(
+    if repo_relative_config is not None:
+        repo_cfg = load_repository_base_config_from_sha(
             repo_root,
-            effective_base,
-            relative_path=DEFAULT_CONFIG_FILENAME,
+            base_sha,
+            relative_path=repo_relative_config,
             client=client,
         )
-        effective = merge_trusted_and_repository_config(operator_cfg, repo_cfg)
+        if repo_cfg is None:
+            raise ConfigurationError(
+                "Configuration file was not found in the trusted base commit."
+            )
+        return ResolvedYamlSources(
+            operator_config=None,
+            repository_config=repo_cfg,
+            effective_config=repo_cfg,
+            source_summary="repository-base",
+        )
+
+    repo_cfg = load_repository_base_config_from_sha(
+        repo_root,
+        base_sha,
+        relative_path=DEFAULT_CONFIG_FILENAME,
+        client=client,
+    )
+    if operator_config is not None:
+        effective = merge_trusted_and_repository_config(operator_config, repo_cfg)
         summary = (
             "operator-file+repository-base"
             if repo_cfg is not None
             else "operator-file"
         )
         return ResolvedYamlSources(
-            operator_config=operator_cfg,
+            operator_config=operator_config,
             repository_config=repo_cfg,
             effective_config=effective,
             source_summary=summary,
         )
 
-    repo_cfg = load_repository_base_config(
-        repo_root,
-        base_branch,
-        relative_path=DEFAULT_CONFIG_FILENAME,
-        client=client,
-    )
     if repo_cfg is None:
         return ResolvedYamlSources(
             operator_config=None,
@@ -365,19 +371,72 @@ def resolve_yaml_sources(
     )
 
 
-def _strip_refs_heads(branch_name: str) -> str:
-    return branch_name.replace("refs/heads/", "")
-
-
-def resolve_scan_configuration(
-    env: Mapping[str, str] | None = None,
+def resolve_yaml_sources(
+    repository_path: str | Path,
+    base_branch: str,
     *,
     config_path: str | Path | None = None,
+    client: GitClient | None = None,
+) -> ResolvedYamlSources:
+    """Resolve operator and repository-base YAML configs using a base branch name."""
+    repo_root = Path(repository_path)
+    git_client = client if client is not None else GitClient(cwd=repo_root)
+    operator_cfg: NotifierYamlConfig | None = None
+    repo_relative_config: str | None = None
+
+    if config_path is not None:
+        candidate = Path(config_path)
+        if not candidate.is_absolute():
+            candidate = Path.cwd() / candidate
+        relative_in_repo = _is_path_inside_repo(candidate, repo_root)
+        if relative_in_repo is not None:
+            repo_relative_config = relative_in_repo.as_posix()
+        else:
+            operator_cfg = load_yaml_config_file(candidate)
+
+    effective_base = (
+        operator_cfg.git.base_branch
+        if operator_cfg is not None
+        and base_branch == "development"
+        and operator_cfg.git.base_branch
+        else base_branch
+    )
+    try:
+        base_sha = git_client.resolve_branch_tip(effective_base)
+    except GitClientError:
+        if repo_relative_config is not None:
+            raise ConfigurationError(
+                "Configuration file was not found in the trusted base commit."
+            )
+        if operator_cfg is not None:
+            return ResolvedYamlSources(
+                operator_config=operator_cfg,
+                repository_config=None,
+                effective_config=operator_cfg,
+                source_summary="operator-file",
+            )
+        return ResolvedYamlSources(
+            operator_config=None,
+            repository_config=None,
+            effective_config=None,
+            source_summary="built-in",
+        )
+
+    return resolve_yaml_sources_from_sha(
+        repo_root,
+        base_sha,
+        operator_config=operator_cfg,
+        repo_relative_config=repo_relative_config,
+        client=git_client,
+    )
+
+
+def resolve_provider_scan_configuration(
+    provider_context: ProviderContext,
+    *,
+    env: Mapping[str, str] | None = None,
+    config_path: str | Path | None = None,
     extensions: str | Iterable[str] | None = None,
-    repository_path: str | None = None,
-    commit_hash: str | None = None,
-    base_branch: str | None = None,
-    source_branch: str | None = None,
     detail_enabled: bool | None = None,
     copy_detection: str | None = None,
     rename_threshold: int | None = None,
@@ -388,96 +447,47 @@ def resolve_scan_configuration(
     max_diff_lines: int | None = None,
     max_report_bytes: int | None = None,
     dry_run: bool = False,
+    notify: bool | None = None,
     client: GitClient | None = None,
-) -> tuple[ScanConfig, PullRequestMetadata, ResolvedYamlSources]:
-    """Resolve full scan configuration using deterministic precedence:
+) -> tuple[ScanConfig, PullRequestMetadata, ScanContext, ResolvedYamlSources]:
+    """Platform-independent configuration resolver with single immutable ScanContext resolution.
 
-    1. Explicit CLI options
-    2. Trusted CI / operator environment variables
-    3. Explicit operator-trusted YAML configuration (--config outside repo)
-    4. Repository-controlled YAML configuration loaded from trusted base commit
+    Precedence (highest -> lowest):
+    1. Explicit CLI flags
+    2. Trusted environment variables (PR_*, GIT_*)
+    3. Explicit operator-trusted YAML (--config outside repo)
+    4. Repository-controlled YAML loaded strictly from resolved base_sha
     5. Built-in privacy-first defaults
     """
     source_env = os.environ if env is None else env
-    repo_dir, resolved_commit = validate_scan_environment(
-        env=source_env,
-        repository_path=repository_path,
-        commit_hash=commit_hash,
-    )
+    repo_dir = validate_repository_path(provider_context.repository_path)
+    repo_root = Path(repo_dir)
 
-    env_base_branch = source_env.get("SYSTEM_PULLREQUEST_TARGETBRANCH")
-    provisional_base = _strip_refs_heads(
-        base_branch
-        if base_branch is not None
-        else (env_base_branch if env_base_branch else "development")
-    )
+    operator_yaml: NotifierYamlConfig | None = None
+    repo_relative_config: str | None = None
+    if config_path is not None:
+        candidate = Path(config_path)
+        if not candidate.is_absolute():
+            candidate = Path.cwd() / candidate
+        relative_in_repo = _is_path_inside_repo(candidate, repo_root)
+        if relative_in_repo is not None:
+            repo_relative_config = relative_in_repo.as_posix()
+        else:
+            operator_yaml = load_yaml_config_file(candidate)
 
-    yaml_sources = resolve_yaml_sources(
-        repo_dir,
-        provisional_base,
-        config_path=config_path,
-        client=client,
-    )
-    effective_yaml = yaml_sources.effective_config
-    operator_yaml = yaml_sources.operator_config
-
-    # Base branch precedence: CLI > env > YAML > default ("development")
-    if base_branch is not None:
-        resolved_base = _strip_refs_heads(base_branch)
-    elif env_base_branch:
-        resolved_base = _strip_refs_heads(env_base_branch)
-    elif effective_yaml is not None and effective_yaml.git.base_branch:
-        resolved_base = _strip_refs_heads(effective_yaml.git.base_branch)
+    # Resolve base reference before resolving Git SHAs once.
+    if provider_context.base_ref is not None:
+        resolved_base_ref = provider_context.base_ref
+    elif operator_yaml is not None and operator_yaml.git.base_branch:
+        resolved_base_ref = operator_yaml.git.base_branch
+    elif provider_context.strict_refs:
+        raise ConfigurationError(
+            "Missing required base reference (--base) for local provider."
+        )
     else:
-        resolved_base = "development"
+        resolved_base_ref = "development"
 
-    resolved_source = _strip_refs_heads(
-        source_branch
-        if source_branch is not None
-        else source_env.get("SYSTEM_PULLREQUEST_SOURCEBRANCH", "HEAD")
-    )
-
-    # Privacy precedence: CLI > env > operator-trusted YAML > privacy-first default (summary)
-    # Repository-only YAML cannot weaken default summary mode to detailed.
-    if detail_enabled is not None:
-        resolved_detail = detail_enabled
-    elif "PR_REPORT_DETAIL" in source_env and str(source_env["PR_REPORT_DETAIL"]).strip() != "":
-        resolved_detail = is_detailed_report(env=source_env)
-    elif operator_yaml is not None:
-        resolved_detail = operator_yaml.privacy.report_mode is ReportMode.DETAILED
-    else:
-        resolved_detail = False
-
-    # Copy detection precedence: CLI > env > YAML > built-in default
-    yaml_copy_mode = effective_yaml.git.copy_detection.value if effective_yaml else None
-    yaml_rename = effective_yaml.git.rename_threshold if effective_yaml else None
-    yaml_copy = effective_yaml.git.copy_threshold if effective_yaml else None
-
-    env_copy_mode = source_env.get("PR_COPY_DETECTION")
-    env_rename = source_env.get("PR_RENAME_THRESHOLD")
-    env_copy = source_env.get("PR_COPY_THRESHOLD")
-
-    resolved_copy_cfg = CopyDetectionConfig.from_env(
-        source_env,
-        mode=(
-            copy_detection
-            if copy_detection is not None
-            else (env_copy_mode if env_copy_mode else yaml_copy_mode)
-        ),
-        rename_threshold=(
-            rename_threshold
-            if rename_threshold is not None
-            else (None if env_rename else yaml_rename)
-        ),
-        copy_threshold=(
-            copy_threshold
-            if copy_threshold is not None
-            else (None if env_copy else yaml_copy)
-        ),
-    )
-
-    # Limits precedence: explicit overrides / env / operator YAML act as trusted ceilings;
-    # repository-only YAML can only tighten limits (never raise above trusted ceilings).
+    # Compute trusted limits upfront so GitClient uses configured output limit during ref resolution.
     trusted_limits = ScanLimits.from_env(
         source_env,
         max_git_output_bytes=(
@@ -547,6 +557,83 @@ def resolve_scan_configuration(
         ),
     )
 
+    git_client = (
+        client
+        if client is not None
+        else GitClient(
+            cwd=repo_dir,
+            max_output_bytes=trusted_limits.max_git_output_bytes,
+        )
+    )
+
+    # Resolve commit references ONCE into immutable SHAs.
+    try:
+        if provider_context.strict_refs:
+            scan_context = ScanContext.resolve(
+                repo_dir,
+                resolved_base_ref,
+                provider_context.head_ref,
+                client=git_client,
+            )
+        else:
+            scan_context = ScanContext.from_branch_scan(
+                repo_dir,
+                resolved_base_ref,
+                provider_context.source_branch_label,
+                head_commit=provider_context.head_ref,
+                client=git_client,
+            )
+    except GitClientError as error:
+        raise AnalysisError(_format_git_scan_error(error)) from error
+
+    # Load repository YAML strictly from the resolved immutable base_sha.
+    yaml_sources = resolve_yaml_sources_from_sha(
+        repo_dir,
+        scan_context.base_sha,
+        operator_config=operator_yaml,
+        repo_relative_config=repo_relative_config,
+        client=git_client,
+    )
+    effective_yaml = yaml_sources.effective_config
+
+    # Privacy precedence: CLI > env > operator-trusted YAML > privacy-first default (summary)
+    if detail_enabled is not None:
+        resolved_detail = detail_enabled
+    elif "PR_REPORT_DETAIL" in source_env and str(source_env["PR_REPORT_DETAIL"]).strip() != "":
+        resolved_detail = is_detailed_report(env=source_env)
+    elif operator_yaml is not None:
+        resolved_detail = operator_yaml.privacy.report_mode is ReportMode.DETAILED
+    else:
+        resolved_detail = False
+
+    # Copy detection precedence: CLI > env > YAML > built-in default
+    yaml_copy_mode = effective_yaml.git.copy_detection.value if effective_yaml else None
+    yaml_rename = effective_yaml.git.rename_threshold if effective_yaml else None
+    yaml_copy = effective_yaml.git.copy_threshold if effective_yaml else None
+
+    env_copy_mode = source_env.get("PR_COPY_DETECTION")
+    env_rename = source_env.get("PR_RENAME_THRESHOLD")
+    env_copy = source_env.get("PR_COPY_THRESHOLD")
+
+    resolved_copy_cfg = CopyDetectionConfig.from_env(
+        source_env,
+        mode=(
+            copy_detection
+            if copy_detection is not None
+            else (env_copy_mode if env_copy_mode else yaml_copy_mode)
+        ),
+        rename_threshold=(
+            rename_threshold
+            if rename_threshold is not None
+            else (None if env_rename else yaml_rename)
+        ),
+        copy_threshold=(
+            copy_threshold
+            if copy_threshold is not None
+            else (None if env_copy else yaml_copy)
+        ),
+    )
+
     repo_yaml = yaml_sources.repository_config
     if repo_yaml is not None:
         resolved_limits = ScanLimits(
@@ -574,8 +661,6 @@ def resolve_scan_configuration(
     else:
         resolved_limits = trusted_limits
 
-    # Extensions & path matching rules:
-    # Explicit CLI --extensions takes highest precedence; otherwise YAML path rules apply if present.
     path_rules: PathMatchRules | None = None
     if extensions is not None:
         resolved_extensions = parse_extensions(extensions)
@@ -585,31 +670,15 @@ def resolve_scan_configuration(
     else:
         resolved_extensions = parse_extensions(DEFAULT_EXTENSION)
 
-    collection_uri = source_env.get("SYSTEM_COLLECTIONURI", "")
-    organization = collection_uri.rstrip("/").split("/")[-1]
-    project = source_env.get("SYSTEM_TEAMPROJECT", "")
-    repo_name = source_env.get("BUILD_REPOSITORY_NAME", "")
-    pr_id = source_env.get("SYSTEM_PULLREQUEST_PULLREQUESTID", "")
-    pr_title = source_env.get("SYSTEM_PULLREQUEST_TITLE", resolved_source)
-    git_host_name = source_env.get("GIT_HOSTNAME", "your-pr-system.com")
-
-    trusted_hosts = set(
-        trusted_report_hosts(
-            git_hostname=git_host_name,
-            collection_uri=collection_uri,
-            env=source_env,
-        )
-    )
-    # Only operator-trusted YAML can add trusted hosts (never PR/repo overrides).
+    trusted_hosts = set(provider_context.trusted_hosts)
     if operator_yaml is not None:
         trusted_hosts.update(operator_yaml.privacy.trusted_hosts)
 
-    pr_link = None
-    if pr_id:
-        pr_link = validate_pr_url(
-            build_pr_url(git_host_name, organization, project, repo_name, pr_id),
-            trusted_hosts,
-        )
+    validated_pr_url = (
+        validate_pr_url(provider_context.pr_url, trusted_hosts)
+        if provider_context.pr_url
+        else None
+    )
 
     operator_rule_ids = (
         frozenset(rule.id for rule in operator_yaml.rules)
@@ -622,11 +691,25 @@ def resolve_scan_configuration(
         else ()
     )
 
+    if dry_run:
+        notify_enabled = False
+    elif notify is not None:
+        notify_enabled = bool(notify)
+    else:
+        notify_enabled = provider_context.default_notify
+
+    base_label = provider_context.base_branch_label or resolved_base_ref
+    title = (
+        f"Local Git Diff ({base_label}..{provider_context.source_branch_label})"
+        if provider_context.provider_name == "local"
+        else provider_context.title
+    )
+
     scan_config = ScanConfig(
         repository_path=repo_dir,
-        commit_hash=resolved_commit,
-        base_branch=resolved_base,
-        source_branch=resolved_source,
+        commit_hash=scan_context.head_sha,
+        base_branch=base_label,
+        source_branch=provider_context.source_branch_label,
         extensions=resolved_extensions,
         detail_enabled=resolved_detail,
         copy_detection=resolved_copy_cfg,
@@ -636,15 +719,18 @@ def resolve_scan_configuration(
         operator_rule_ids=operator_rule_ids,
         operator_global_exclude=operator_global_exclude,
         dry_run=dry_run,
+        notify_enabled=notify_enabled,
+        scan_context=scan_context,
     )
     metadata = PullRequestMetadata(
-        title=pr_title,
-        base_branch=resolved_base,
-        source_branch=resolved_source,
-        pr_url=pr_link,
+        title=title,
+        base_branch=base_label,
+        source_branch=provider_context.source_branch_label,
+        pr_url=validated_pr_url,
         trusted_hosts=frozenset(trusted_hosts),
     )
-    return scan_config, metadata, yaml_sources
+    return scan_config, metadata, scan_context, yaml_sources
+
 
 
 CONFIG_TEMPLATES: dict[str, str] = {

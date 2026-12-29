@@ -32,12 +32,12 @@ This list records current behavior found while adding regression tests and track
 17. Resolved in Issue #002: Git commands now run through `GitClient` with argument lists, literal pathspecs, validated refs, and no `shell=True`.
 18. Resolved in Issue #002: blame output is parsed in Python instead of piping through `grep` (upgraded to commit-pinned batch porcelain parsing in Issue #008).
 
-## Remaining risks after Issue #010
+## Remaining risks after Issue #011
 
 19. Resolved in Issue #003: two-dot and three-dot ranges are no longer mixed. Scans use `merge_base..head`.
 20. SMTP authentication (`login()`) is still open for a dedicated notification/security follow-up.
 21. Resolved in Issue #004: `send_email()` prints a generic failure message and no longer includes SMTP exception text.
-22. Branch names from CI are resolved as `origin/<branch>` after token checks, then as a local branch. Unusual but Git-legal branch characters other than leading dashes, `..`, and path separators are still accepted and then resolved to SHAs.
+22. Azure DevOps CI branch names are resolved as `origin/<branch>` after token checks, then as a local branch (preserving existing CI pipeline behavior); `LocalGitProvider` resolves explicit `--base` and `--head` refs strictly without silent branch substitution. Unusual but Git-legal ref characters other than leading dashes, `..`, and control characters are still accepted and resolved to SHAs.
 23. Resolved in Issue #005: `get_changed_files()`, `get_changed_lines()`, and `get_commit_messages()` raise `AnalysisError` instead of mapping Git failures to empty or sentinel results.
 24. Resolved in Issue #007: deleted files, pure renames/copies, mode changes, binary files, and zero-hunk changes are all detected and reported.
 25. Secret redaction covers common password, token, key, and private-key patterns. Unusual secret formats can still appear in detailed reports.
@@ -48,4 +48,4 @@ This list records current behavior found while adding regression tests and track
 30. Legacy `pr_diff_tracker.py` compatibility helper `get_author(file_path, line_number)` still queries the working tree when called directly without a `ScanContext`, while all scan workflows (`scan_pull_request`, `analyze_changed_file`, CLI `scan`, and `pr_diff_tracker.main`) use commit-pinned batch blame exclusively.
 31. Resolved in Issue #008: copy detection mode (`PR_COPY_DETECTION=harder|modified|off`) and thresholds (`PR_RENAME_THRESHOLD`, `PR_COPY_THRESHOLD`) are now configurable while keeping `-M50% -C50% --find-copies-harder` as the documented default.
 32. In detailed mode on very large individual files, whole-file `git blame --porcelain` may exceed `GIT_MAX_OUTPUT_BYTES` (failing explicitly with exit code 3 rather than truncating); hunk-scoped batch blame could further reduce output size for massive files in a future optimization.
-33. Policy evaluation, routing grouping, and destination deduplication are implemented in Issue #010; actual multi-channel delivery (Slack, Teams, generic webhooks, per-destination SMTP dispatch) and SCM reviewer APIs remain planned follow-up integrations.
+33. Policy evaluation, routing grouping, and destination deduplication (Issue #010) and the platform-independent `LocalGitProvider` (Issue #011) are implemented; GitHub/GitLab provider APIs, multi-channel notification transports (Slack, Teams, generic webhooks, per-destination SMTP dispatch), and automated reviewer/PR comment APIs remain planned follow-up integrations.

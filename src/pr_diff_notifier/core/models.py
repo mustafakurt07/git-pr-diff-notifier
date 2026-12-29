@@ -114,6 +114,21 @@ class FileChange:
 
 
 @dataclass(frozen=True)
+class ProviderContext:
+    provider_name: str
+    repository_path: str
+    base_ref: str | None
+    head_ref: str
+    base_branch_label: str | None = None
+    source_branch_label: str = "HEAD"
+    title: str = "Local Git Diff"
+    pr_url: str | None = None
+    trusted_hosts: frozenset[str] = frozenset()
+    strict_refs: bool = False
+    default_notify: bool = True
+
+
+@dataclass(frozen=True)
 class PullRequestMetadata:
     title: str
     base_branch: str

@@ -23,8 +23,10 @@ from pr_diff_notifier.core.git_client import (
     GitClient,
     GitClientError,
     GitMergeBaseError,
+    GitNotFoundError,
     GitOutputLimitError,
     GitRefNotFoundError,
+    GitRepositoryError,
     GitShallowCloneError,
     GitTimeoutError,
 )
@@ -52,6 +54,10 @@ NotificationSender = Callable[[str, str], DeliveryResult]
 
 
 def scan_failure_message(error: GitClientError) -> str:
+    if isinstance(error, GitNotFoundError):
+        return "Unable to scan: git executable is not available."
+    if isinstance(error, GitRepositoryError):
+        return "Unable to scan: path is not a valid Git repository."
     if isinstance(error, GitShallowCloneError):
         return "Unable to scan: shallow clone does not contain merge base."
     if isinstance(error, GitRefNotFoundError):
@@ -259,13 +265,16 @@ def scan_pull_request(
         )
     )
     try:
-        context = ScanContext.from_branch_scan(
-            scan_config.repository_path,
-            scan_config.base_branch,
-            scan_config.source_branch,
-            head_commit=scan_config.commit_hash,
-            client=git_client,
-        )
+        if isinstance(scan_config.scan_context, ScanContext):
+            context = scan_config.scan_context
+        else:
+            context = ScanContext.from_branch_scan(
+                scan_config.repository_path,
+                scan_config.base_branch,
+                scan_config.source_branch,
+                head_commit=scan_config.commit_hash,
+                client=git_client,
+            )
         changed_files = tuple(
             discover_changed_files(
                 context,
@@ -285,7 +294,7 @@ def scan_pull_request(
                 PolicyEngine.decide(
                     policy_result,
                     has_monitored_changes=False,
-                    dry_run=scan_config.dry_run,
+                    dry_run=scan_config.dry_run or not scan_config.notify_enabled,
                 )
                 if policy_result is not None
                 else None
@@ -322,12 +331,13 @@ def scan_pull_request(
 
     policy_result: PolicyResult | None = None
     decision: ScanDecision | None = None
+    notifications_suppressed = scan_config.dry_run or not scan_config.notify_enabled
     if engine is not None:
         policy_result = engine.evaluate(file_changes)
         decision = PolicyEngine.decide(
             policy_result,
             has_monitored_changes=bool(file_changes),
-            dry_run=scan_config.dry_run,
+            dry_run=notifications_suppressed,
         )
         report = PullRequestReport(
             title=metadata.title,
@@ -356,7 +366,7 @@ def scan_pull_request(
             detail_enabled=scan_config.detail_enabled,
             commit_message=commit_message,
         )
-        notification_required = bool(file_changes) and not scan_config.dry_run
+        notification_required = bool(file_changes) and not notifications_suppressed
 
     return ScanOutcome(
         changed_files=changed_files,
@@ -367,7 +377,7 @@ def scan_pull_request(
     )
 
 
-def _log_dry_run_summary(outcome: ScanOutcome) -> None:
+def _log_scan_summary(outcome: ScanOutcome, *, prefix: str) -> None:
     file_count = len(outcome.report.files) if outcome.report is not None else 0
     decision = outcome.decision
     if isinstance(decision, ScanDecision):
@@ -379,11 +389,11 @@ def _log_dry_run_summary(outcome: ScanOutcome) -> None:
             else "default"
         )
         log_info(
-            f"Dry-run complete: files={file_count}, rules={rules}, "
+            f"{prefix}: files={file_count}, rules={rules}, "
             f"severity={sev}, blocking={decision.blocking}, destinations={dests}"
         )
     else:
-        log_info(f"Dry-run complete: files={file_count}, blocking=False")
+        log_info(f"{prefix}: files={file_count}, blocking=False")
 
 
 def run_scan_workflow(
@@ -410,7 +420,9 @@ def run_scan_workflow(
 
     if not outcome.changed_files or outcome.report is None:
         if scan_config.dry_run:
-            _log_dry_run_summary(outcome)
+            _log_scan_summary(outcome, prefix="Dry-run complete")
+        elif not scan_config.notify_enabled:
+            _log_scan_summary(outcome, prefix="Scan complete")
         else:
             log_info("No relevant file changes found.")
         return None
@@ -426,7 +438,13 @@ def run_scan_workflow(
         raise RenderingError("Report rendering failed.") from error
 
     if scan_config.dry_run:
-        _log_dry_run_summary(outcome)
+        _log_scan_summary(outcome, prefix="Dry-run complete")
+        if decision is not None and decision.blocking:
+            raise PolicyViolationError(decision.reason)
+        return None
+
+    if not scan_config.notify_enabled:
+        _log_scan_summary(outcome, prefix="Scan complete")
         if decision is not None and decision.blocking:
             raise PolicyViolationError(decision.reason)
         return None

@@ -24,7 +24,8 @@ from pr_diff_notifier.core.yaml_schema import (
     load_yaml_config_file,
 )
 from pr_diff_notifier.notifications.email import send_email
-from pr_diff_notifier.providers.azure_devops import load_azure_devops_scan
+from pr_diff_notifier.providers.base import ProviderName
+from pr_diff_notifier.providers.registry import resolve_provider_scan
 from pr_diff_notifier.reporters.html_report import render_html_report, render_subject
 from pr_diff_notifier.security.sanitized_log import log_error, log_info
 
@@ -136,6 +137,14 @@ def validate_command(
 
 @app.command("scan")
 def scan_command(
+    provider: Annotated[
+        str,
+        typer.Option(
+            "--provider",
+            "-p",
+            help="Diff provider: local, azure-devops, or auto (default: auto).",
+        ),
+    ] = ProviderName.AUTO.value,
     config: Annotated[
         Path | None,
         typer.Option(
@@ -156,28 +165,30 @@ def scan_command(
         str | None,
         typer.Option(
             "--repo-path",
-            help="Path to the local Git repository (defaults to BUILD_REPOSITORY_LOCALPATH).",
+            help="Path to the local Git repository (defaults to '.' for local provider or BUILD_REPOSITORY_LOCALPATH for Azure DevOps).",
         ),
     ] = None,
-    base_branch: Annotated[
+    base: Annotated[
         str | None,
         typer.Option(
+            "--base",
             "--base-branch",
-            help="Target base branch (defaults to SYSTEM_PULLREQUEST_TARGETBRANCH or development).",
+            help="Target base Git ref (branch, remote-tracking branch, tag, or commit SHA).",
+        ),
+    ] = None,
+    head: Annotated[
+        str | None,
+        typer.Option(
+            "--head",
+            "--commit",
+            help="Head Git ref or commit SHA (defaults to HEAD for local provider or BUILD_SOURCEVERSION for Azure DevOps).",
         ),
     ] = None,
     source_branch: Annotated[
         str | None,
         typer.Option(
             "--source-branch",
-            help="Source PR branch (defaults to SYSTEM_PULLREQUEST_SOURCEBRANCH or HEAD).",
-        ),
-    ] = None,
-    commit: Annotated[
-        str | None,
-        typer.Option(
-            "--commit",
-            help="Head commit SHA (defaults to BUILD_SOURCEVERSION).",
+            help="Source PR branch label (defaults to SYSTEM_PULLREQUEST_SOURCEBRANCH or HEAD).",
         ),
     ] = None,
     detail: Annotated[
@@ -208,6 +219,13 @@ def scan_command(
             help="Copy similarity percentage 0-100 (defaults to PR_COPY_THRESHOLD or 50).",
         ),
     ] = None,
+    notify: Annotated[
+        bool | None,
+        typer.Option(
+            "--notify/--no-notify",
+            help="Explicitly enable or disable notification delivery (defaults to disabled for local provider, enabled for Azure DevOps).",
+        ),
+    ] = None,
     dry_run: Annotated[
         bool,
         typer.Option(
@@ -216,20 +234,22 @@ def scan_command(
         ),
     ] = False,
 ) -> None:
-    """Scan pull request changes and send a privacy-first email notification."""
+    """Scan Git changes, evaluate policies, and optionally deliver notifications."""
     try:
-        scan_config, metadata = load_azure_devops_scan(
+        _, scan_config, metadata, _, _ = resolve_provider_scan(
+            provider,
             config_path=config,
             extensions=extensions,
             repository_path=repo_path,
-            commit_hash=commit,
-            base_branch=base_branch,
+            base_ref=base,
+            head_ref=head,
             source_branch=source_branch,
             detail_enabled=detail,
             copy_detection=copy_detection,
             rename_threshold=rename_threshold,
             copy_threshold=copy_threshold,
             dry_run=dry_run,
+            notify=notify,
         )
         run_scan_workflow(
             scan_config,

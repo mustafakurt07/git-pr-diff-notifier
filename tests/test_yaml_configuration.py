@@ -14,7 +14,9 @@ from pr_diff_notifier.core.config_loader import (
     load_repository_base_config,
     merge_trusted_and_repository_config,
     render_config_template,
-    resolve_scan_configuration,
+)
+from pr_diff_notifier.providers.azure_devops import (
+    resolve_azure_devops_configuration as resolve_scan_configuration,
 )
 from pr_diff_notifier.core.errors import (
     EXIT_CONFIGURATION,
