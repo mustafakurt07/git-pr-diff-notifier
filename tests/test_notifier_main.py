@@ -3,7 +3,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from errors import AnalysisError
+from pr_diff_notifier.core.errors import AnalysisError
 
 from tests.conftest import decode_html_body
 

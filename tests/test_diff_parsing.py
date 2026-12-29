@@ -1,6 +1,6 @@
 import pytest
 
-from errors import AnalysisError
+from pr_diff_notifier.core.errors import AnalysisError
 
 
 def _contents(change):

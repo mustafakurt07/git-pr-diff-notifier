@@ -122,7 +122,7 @@ def test_rename_reports_destination_path(git_repo, notifier):
 
 
 def test_missing_origin_branch_raises_analysis_error(git_repo, notifier):
-    from errors import AnalysisError
+    from pr_diff_notifier.core.errors import AnalysisError
 
     with pytest.raises(AnalysisError):
         notifier.get_changed_files(["toml"], "missing-base", "feature/xyz")

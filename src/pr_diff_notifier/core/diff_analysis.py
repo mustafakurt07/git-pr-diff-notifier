@@ -1,16 +1,24 @@
+from __future__ import annotations
+
 import re
+from collections.abc import Callable
 
-from report_models import FileChange, LineChange
-
+from pr_diff_notifier.core.models import FileChange, LineChange
 
 HUNK_PATTERN = re.compile(r"@@ \-(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 
+AuthorLookup = Callable[[str, int], str]
 
-def parse_unified_diff(file_path, diff, author_lookup=None):
+
+def parse_unified_diff(
+    file_path: str,
+    diff: str | None,
+    author_lookup: AuthorLookup | None = None,
+) -> FileChange | None:
     if diff is None or not str(diff).strip():
         return None
 
-    lines = []
+    lines: list[LineChange] = []
     old_line_num = 0
     new_line_num = 0
 
@@ -55,7 +63,11 @@ def parse_unified_diff(file_path, diff, author_lookup=None):
     return FileChange(path=file_path, lines=tuple(lines))
 
 
-def _lookup_author(author_lookup, file_path, line_number):
+def _lookup_author(
+    author_lookup: AuthorLookup | None,
+    file_path: str,
+    line_number: int,
+) -> str | None:
     if author_lookup is None:
         return None
     return author_lookup(file_path, line_number)

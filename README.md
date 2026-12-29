@@ -1,90 +1,170 @@
-# 📨 git-pr-diff-notifier
+# pr-diff-notifier
 
-A lightweight script that sends HTML email notifications summarizing file changes in pull requests — ideal for team reviews and CI/CD pipelines.
+A privacy-first pull request diff notifier that detects changes in sensitive repository files and sends structured HTML email reports in CI/CD pipelines.
 
----
+## Features
 
-## 🚀 Features
+- **Privacy-first reporting by default:** Sends file names and added/deleted counts without leaking raw source lines, author names, or commit messages unless explicitly opted in.
+- **Secret redaction and HTML escaping:** Detailed reports redact common credentials/tokens before escaping untrusted fields.
+- **Merge-base aware Git scanning:** Compares `merge_base..head` with secure argument-list execution (`shell=False`, literal pathspecs, command timeouts).
+- **Standardized exit codes:** Predictable CI failure categories for configuration, Git/analysis/rendering, and notification delivery.
+- **Installable CLI & legacy compatibility:** Ships as a modern `src`-layout Python package with the `pr-diff-notifier` CLI while retaining `pr_diff_tracker.py` for existing pipelines.
 
-- 📂 Detects changes in specific file types or folders
-- 🧑‍💻 Uses `git blame` to show who changed which line
-- 📧 Sends styled HTML email with added/removed lines
-- 🔗 Automatically includes PR link, commit message, and file-level diffs
-- 🔒 Environment-variable based configuration (no secrets hardcoded)
+## Requirements
 
----
+- Python 3.11 or newer
+- `git` CLI available on `PATH`
 
-## 📦 Use Case
+## Installation
 
-Ideal for teams who want to:
+Install from a local checkout:
 
-- Review sensitive config/code files via email before merging
-- Track changes in infrastructure, build, or dependency files
-- Use inside CI/CD pipelines (e.g. Azure DevOps, GitHub Actions)
+```bash
+pip install .
+```
 
----
+Install in editable mode with development dependencies (`pytest`, `build`):
 
-## ⚙️ Configuration
+```bash
+pip install -e ".[dev]"
+```
 
-Set the following environment variables before running the script:
+Verify the installed CLI (does not require Git or SMTP configuration):
 
-| Variable Name              | Description                                |
-|---------------------------|--------------------------------------------|
-| `SMTPSERVER`              | SMTP server address (e.g., `smtp.mail.com`)|
-| `SMTPPORT`                | SMTP port (e.g., `587`)                     |
-| `BUILD_REPOSITORY_LOCALPATH` | Local path of the cloned repo             |
-| `SYSTEM_PULLREQUEST_TARGETBRANCH` | Base branch (e.g., `main`, `develop`)|
-| `SYSTEM_PULLREQUEST_SOURCEBRANCH` | Source branch (e.g., `feature/xyz`) |
-| `BUILD_SOURCEVERSION`     | Commit hash                                |
-| `SYSTEM_PULLREQUEST_PULLREQUESTID` | PR ID (for link building)         |
-| `SYSTEM_COLLECTIONURI`    | Base URL of your project management tool   |
-| `SYSTEM_TEAMPROJECT`      | Project name                               |
-| `BUILD_REPOSITORY_NAME`   | Git repository name                        |
-| `SYSTEM_PULLREQUEST_TITLE`| PR title                                   |
+```bash
+pr-diff-notifier --version
+pr-diff-notifier --help
+```
 
----
+## CLI Usage
 
-## 🛠️ Running the Script
+Run a pull request scan using Azure DevOps environment variables:
 
-### From CLI:
+```bash
+pr-diff-notifier scan
+```
 
-\`\`\`bash
-python3 pr_diff_notifier.py "kts,gradle,pro,toml"
-\`\`\`
+Override extensions or scan parameters explicitly:
 
-> If no extensions are provided, it defaults to: \`toml,kts,gradle,pro\`.
+```bash
+pr-diff-notifier scan --extensions "kts,gradle,pro,toml"
+pr-diff-notifier scan --repo-path /path/to/repo --base-branch main --commit <sha> --detail
+```
 
-### Inside CI/CD:
+Available `scan` options:
 
-Integrate it as a script step, making sure environment variables are set via your pipeline tool (e.g. Azure DevOps, GitHub Actions, Jenkins).
+| Option | Description |
+| --- | --- |
+| `-e`, `--extensions TEXT` | Comma-separated file suffixes to scan (default: `toml,kts,gradle,pro`). |
+| `--repo-path TEXT` | Local repository path (defaults to `BUILD_REPOSITORY_LOCALPATH`). |
+| `--base-branch TEXT` | Target base branch (defaults to `SYSTEM_PULLREQUEST_TARGETBRANCH` or `development`). |
+| `--source-branch TEXT` | Source branch (defaults to `SYSTEM_PULLREQUEST_SOURCEBRANCH` or `HEAD`). |
+| `--commit TEXT` | Head commit SHA (defaults to `BUILD_SOURCEVERSION`). |
+| `--detail` / `--summary` | Opt into detailed line/author/commit reporting or enforce summary mode. |
 
----
+You can also invoke the package via module execution:
 
-## 📬 Email Output Sample
+```bash
+python -m pr_diff_notifier scan --help
+```
 
-- ✅ Styled HTML  
-- ✅ Shows added (🟢) and removed (🔴) lines  
-- ✅ Shows line number and author  
-- ✅ Organized per file
+## Configuration
 
----
+All environment variables are read at runtime (not at import time).
 
-## 🧪 Dependencies
+### Scan & Pull Request Context (Azure DevOps)
 
-- Python 3.6+  
-- `git` CLI must be available  
-- Python standard libraries: `smtplib`, `email`, `subprocess`, `re`, `os`, `sys`
+| Variable Name | Required | Description |
+| --- | --- | --- |
+| `BUILD_REPOSITORY_LOCALPATH` | Yes (unless `--repo-path`) | Local path of the cloned Git repository. |
+| `BUILD_SOURCEVERSION` | Yes (unless `--commit`) | Head commit SHA to compare against the merge base. |
+| `SYSTEM_PULLREQUEST_TARGETBRANCH` | No | Target base branch (default: `development`). `refs/heads/` prefix is stripped automatically. |
+| `SYSTEM_PULLREQUEST_SOURCEBRANCH` | No | Source branch (default: `HEAD`). `refs/heads/` prefix is stripped automatically. |
+| `SYSTEM_PULLREQUEST_PULLREQUESTID` | No | Pull request ID used to construct the PR link. |
+| `SYSTEM_PULLREQUEST_TITLE` | No | Pull request title (defaults to source branch name). |
+| `SYSTEM_COLLECTIONURI` | No | Base collection URL (e.g., `https://dev.azure.com/myorg/`). |
+| `SYSTEM_TEAMPROJECT` | No | Project name used in the PR URL. |
+| `BUILD_REPOSITORY_NAME` | No | Repository name used in the PR URL. |
+| `GIT_HOSTNAME` | No | Trusted host for PR links (default: `your-pr-system.com`). |
+| `PR_REPORT_DETAIL` | No | Set to `1`, `true`, `yes`, `on`, or `detailed` to include redacted line diffs, authors, and latest commit subject. |
+| `GIT_COMMAND_TIMEOUT` | No | Timeout in seconds for Git commands (default: `30.0`). |
 
----
+### Notification Delivery (SMTP)
 
-## 👨‍💻 Author
+Validated only when relevant changes require an email notification:
 
-Created by [Kurt](https://github.com/mustafakurt07) — Developer
+| Variable Name | Required | Description |
+| --- | --- | --- |
+| `SMTP_SERVER` | Yes | SMTP server hostname (e.g., `smtp.example.com`). |
+| `SMTP_PORT` | Yes | SMTP port integer between `1` and `65535` (e.g., `587`). |
+| `EMAIL_USER` | Yes | Sender email address (`From`). |
+| `CONFIG_REVIEW_TEAM` | Conditional | Primary recipient (`To`). Falls back to `TEAM_EMAIL` if unset. |
+| `TEAM_EMAIL` | Conditional | CC recipient (`Cc`), and fallback for `To` when `CONFIG_REVIEW_TEAM` is unset. |
 
----
+> Note: SMTP currently connects with `STARTTLS` without `AUTH` (`login()`). Authenticated SMTP support is tracked as a follow-up issue.
 
-## 📄 License
+## Exit Codes
 
-MIT — Feel free to fork, adapt and use in your own team pipelines.
+| Code | Meaning |
+| --- | --- |
+| `0` | Success (notification sent or no relevant changes found). |
+| `1` | Reserved for future policy violation checks. |
+| `2` | Configuration or CLI usage error (missing/invalid environment variables or repository path). |
+| `3` | Git, diff analysis, rendering, or unexpected internal error. |
+| `4` | Notification delivery failure (SMTP error). |
 
+## Migration from Legacy Script
 
+Older pipelines invoked the root script directly:
+
+```bash
+python3 pr_diff_tracker.py "kts,gradle,pro,toml"
+```
+
+`pr_diff_tracker.py` remains available as a compatibility wrapper delegating to `pr_diff_notifier`, preserving Azure DevOps environment variables, standardized exit codes, and privacy-first defaults.
+
+To migrate to the installed CLI:
+
+1. Install the package in your CI environment (`pip install .` or from a built wheel).
+2. Replace `python3 pr_diff_tracker.py "kts,gradle,pro,toml"` with:
+
+   ```bash
+   pr-diff-notifier scan --extensions "kts,gradle,pro,toml"
+   ```
+
+3. Keep your existing Azure DevOps and SMTP environment variables unchanged.
+
+## Package Structure
+
+```text
+src/pr_diff_notifier/
+├── _version.py          # Single central version source
+├── cli.py               # Typer CLI entry point (--help, --version, scan)
+├── core/                # Config, errors, Git client, scan context, diff analysis, workflow service
+├── providers/           # CI provider adapters (Azure DevOps)
+├── reporters/           # Report renderers (HTML email)
+├── notifications/       # Delivery backends (SMTP email)
+└── security/            # HTML escaping, secret redaction, URL validation, sanitized logging
+```
+
+## Development & Testing
+
+Run the full test suite with duration reporting:
+
+```bash
+pytest -v --durations=10
+```
+
+Build wheel and source distributions:
+
+```bash
+python -m build
+```
+
+## Author
+
+Created by [Mustafa Kurt](https://github.com/mustafakurt07).
+
+## License
+
+MIT — see [LICENSE](LICENSE).

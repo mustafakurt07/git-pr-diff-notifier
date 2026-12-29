@@ -1,7 +1,11 @@
-import os
-from dataclasses import dataclass
+from __future__ import annotations
 
-from git_client import GitClient
+import os
+from collections.abc import Iterable
+from dataclasses import dataclass
+from pathlib import Path
+
+from pr_diff_notifier.core.git_client import GitClient
 
 
 @dataclass(frozen=True)
@@ -12,8 +16,14 @@ class ScanContext:
     merge_base_sha: str
 
     @classmethod
-    def resolve(cls, repository_path, base_ref, head_ref, client=None):
-        repo_path = os.path.abspath(repository_path or os.getcwd())
+    def resolve(
+        cls,
+        repository_path: str | Path | None,
+        base_ref: str,
+        head_ref: str,
+        client: GitClient | None = None,
+    ) -> ScanContext:
+        repo_path = os.path.abspath(str(repository_path) if repository_path else os.getcwd())
         git_client = client or GitClient(cwd=repo_path)
         base_sha = git_client.resolve_commit(base_ref)
         head_sha = git_client.resolve_commit(head_ref)
@@ -28,13 +38,13 @@ class ScanContext:
     @classmethod
     def from_branch_scan(
         cls,
-        repository_path,
-        base_branch,
-        current_branch,
-        head_commit=None,
-        client=None,
-    ):
-        repo_path = os.path.abspath(repository_path or os.getcwd())
+        repository_path: str | Path | None,
+        base_branch: str,
+        current_branch: str,
+        head_commit: str | None = None,
+        client: GitClient | None = None,
+    ) -> ScanContext:
+        repo_path = os.path.abspath(str(repository_path) if repository_path else os.getcwd())
         git_client = client or GitClient(cwd=repo_path)
         base_sha = git_client.resolve_branch_tip(base_branch)
         if head_commit:
@@ -49,24 +59,28 @@ class ScanContext:
             merge_base_sha=merge_base_sha,
         )
 
-    def client(self):
+    def client(self) -> GitClient:
         return GitClient(cwd=self.repository_path)
 
 
-def list_changed_files(context, extensions):
+def list_changed_files(
+    context: ScanContext,
+    extensions: Iterable[str],
+) -> list[str]:
+    ext_list = tuple(extensions)
     files = context.client().diff_name_only(
         context.merge_base_sha,
         context.head_sha,
         diff_filter="MARC",
     )
-    valid_files = []
+    valid_files: list[str] = []
     for path in files:
-        if any(path.endswith(ext) for ext in extensions) or "build-logic" in path:
+        if any(path.endswith(ext) for ext in ext_list) or "build-logic" in path:
             valid_files.append(path)
     return valid_files
 
 
-def diff_file_against_scan(context, file_path):
+def diff_file_against_scan(context: ScanContext, file_path: str) -> str:
     return context.client().diff_text(
         context.merge_base_sha,
         context.head_sha,
@@ -75,5 +89,5 @@ def diff_file_against_scan(context, file_path):
     )
 
 
-def scan_commit_messages(context):
+def scan_commit_messages(context: ScanContext) -> list[str]:
     return context.client().log_subjects(context.merge_base_sha, context.head_sha)

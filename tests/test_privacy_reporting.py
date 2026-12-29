@@ -1,5 +1,6 @@
-from html_report import render_html_report, render_subject
-from privacy import (
+from pr_diff_notifier.core.models import FileChange, LineChange, PullRequestReport
+from pr_diff_notifier.reporters.html_report import render_html_report, render_subject
+from pr_diff_notifier.security.privacy import (
     build_pr_url,
     escape_html,
     is_detailed_report,
@@ -7,7 +8,6 @@ from privacy import (
     trusted_report_hosts,
     validate_pr_url,
 )
-from report_models import FileChange, LineChange, PullRequestReport
 from tests.conftest import decode_html_body
 from tests.test_notifier_main import _base_env, _prepare_toml_change, _run_main
 

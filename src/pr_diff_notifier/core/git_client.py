@@ -1,9 +1,12 @@
+from __future__ import annotations
+
 import os
 import re
 import subprocess
+from collections.abc import Iterable, Sequence
+from pathlib import Path
 
-from errors import GitError
-
+from pr_diff_notifier.core.errors import GitError
 
 DEFAULT_TIMEOUT_SECONDS = 30.0
 SHA_PATTERN = re.compile(r"\A[0-9a-f]{40}([0-9a-f]{24})?\Z")
@@ -29,7 +32,7 @@ class GitShallowCloneError(GitClientError):
     default_message = "Merge base unavailable in shallow clone."
 
 
-def read_timeout_seconds(raw_value=None):
+def read_timeout_seconds(raw_value: object = None) -> float:
     if raw_value is None:
         raw_value = os.environ.get("GIT_COMMAND_TIMEOUT")
     if raw_value is None or str(raw_value).strip() == "":
@@ -43,7 +46,7 @@ def read_timeout_seconds(raw_value=None):
     return timeout
 
 
-def validate_ref_token(ref):
+def validate_ref_token(ref: object) -> str:
     if not isinstance(ref, str):
         raise GitClientError("Invalid git reference")
     if ref == "" or ref.strip() != ref:
@@ -55,14 +58,19 @@ def validate_ref_token(ref):
     return ref
 
 
-def validate_branch_name(branch):
-    branch = validate_ref_token(branch)
-    if ".." in branch or branch.startswith("/") or branch.endswith("/") or "//" in branch:
+def validate_branch_name(branch: object) -> str:
+    safe_branch = validate_ref_token(branch)
+    if (
+        ".." in safe_branch
+        or safe_branch.startswith("/")
+        or safe_branch.endswith("/")
+        or "//" in safe_branch
+    ):
         raise GitClientError("Invalid git reference")
-    return branch
+    return safe_branch
 
 
-def validate_pathspec(path):
+def validate_pathspec(path: object) -> str:
     if not isinstance(path, str) or path == "":
         raise GitClientError("Invalid file path")
     if "\0" in path:
@@ -70,7 +78,7 @@ def validate_pathspec(path):
     return path
 
 
-def validate_line_number(line_number):
+def validate_line_number(line_number: object) -> int:
     if isinstance(line_number, bool) or not isinstance(line_number, int):
         raise GitClientError("Invalid line number")
     if line_number < 1:
@@ -79,12 +87,17 @@ def validate_line_number(line_number):
 
 
 class GitClient:
-    def __init__(self, cwd=None, timeout=None, git_bin="git"):
-        self.cwd = cwd
+    def __init__(
+        self,
+        cwd: str | Path | None = None,
+        timeout: float | None = None,
+        git_bin: str = "git",
+    ) -> None:
+        self.cwd = str(cwd) if cwd is not None else None
         self.timeout = read_timeout_seconds() if timeout is None else float(timeout)
         self.git_bin = git_bin
 
-    def resolve_commit(self, ref):
+    def resolve_commit(self, ref: str) -> str:
         safe_ref = validate_ref_token(ref)
         try:
             stdout = self._stdout(
@@ -99,8 +112,8 @@ class GitClient:
             raise GitClientError("Git command failed")
         return sha
 
-    def resolve_first_commit(self, refs):
-        last_error = None
+    def resolve_first_commit(self, refs: Iterable[str]) -> str:
+        last_error: GitRefNotFoundError | None = None
         for ref in refs:
             try:
                 return self.resolve_commit(ref)
@@ -108,13 +121,13 @@ class GitClient:
                 last_error = exc
         raise GitRefNotFoundError("Git reference was not found") from last_error
 
-    def resolve_branch_tip(self, branch):
+    def resolve_branch_tip(self, branch: str) -> str:
         if branch == "HEAD":
             return self.resolve_first_commit(["HEAD", "origin/HEAD"])
         safe_branch = validate_branch_name(branch)
         return self.resolve_first_commit(["origin/" + safe_branch, safe_branch])
 
-    def merge_base(self, base_sha, head_sha):
+    def merge_base(self, base_sha: str, head_sha: str) -> str:
         base = self._require_sha(base_sha)
         head = self._require_sha(head_sha)
         try:
@@ -132,11 +145,11 @@ class GitClient:
             raise GitMergeBaseError("Merge base could not be resolved")
         return sha
 
-    def is_shallow_repository(self):
+    def is_shallow_repository(self) -> bool:
         stdout = self._stdout(["rev-parse", "--is-shallow-repository"])
         return stdout.strip() == "true"
 
-    def is_detached_head(self):
+    def is_detached_head(self) -> bool:
         try:
             self._stdout(["symbolic-ref", "-q", "HEAD"])
             return False
@@ -145,7 +158,12 @@ class GitClient:
         except GitClientError:
             return True
 
-    def diff_name_only(self, base_sha, target_sha, diff_filter):
+    def diff_name_only(
+        self,
+        base_sha: str,
+        target_sha: str,
+        diff_filter: str,
+    ) -> list[str]:
         revision_range = self._revision_range(base_sha, target_sha)
         stdout = self._stdout(
             [
@@ -160,7 +178,13 @@ class GitClient:
         )
         return [path for path in stdout.split("\0") if path]
 
-    def diff_text(self, base_sha, target_sha, path, unified=None):
+    def diff_text(
+        self,
+        base_sha: str,
+        target_sha: str,
+        path: str,
+        unified: int | None = None,
+    ) -> str:
         revision_range = self._revision_range(base_sha, target_sha)
         command = ["diff", "--no-ext-diff", "--no-textconv"]
         if unified is not None:
@@ -168,7 +192,7 @@ class GitClient:
         command.extend([revision_range, "--", validate_pathspec(path)])
         return self._stdout(command)
 
-    def blame_author(self, path, line_number):
+    def blame_author(self, path: str, line_number: int) -> str:
         safe_path = validate_pathspec(path)
         safe_line = validate_line_number(line_number)
         stdout = self._stdout(
@@ -176,7 +200,7 @@ class GitClient:
                 "blame",
                 "--no-textconv",
                 "-L",
-                str(safe_line) + "," + str(safe_line),
+                f"{safe_line},{safe_line}",
                 "--porcelain",
                 "--",
                 safe_path,
@@ -188,28 +212,32 @@ class GitClient:
                 return author if author else "Unknown"
         return "Unknown"
 
-    def log_subjects(self, base_sha, target_sha):
+    def log_subjects(self, base_sha: str, target_sha: str) -> list[str]:
         revision_range = self._revision_range(base_sha, target_sha)
         stdout = self._stdout(["log", "--pretty=format:%s", revision_range])
         if stdout == "":
             return []
         return stdout.splitlines()
 
-    def _revision_range(self, base_sha, target_sha):
+    def _revision_range(self, base_sha: str, target_sha: str) -> str:
         base = self._require_sha(base_sha)
         target = self._require_sha(target_sha)
-        return base + ".." + target
+        return f"{base}..{target}"
 
-    def _require_sha(self, value):
+    def _require_sha(self, value: object) -> str:
         if not isinstance(value, str) or not SHA_PATTERN.fullmatch(value):
             raise GitClientError("Invalid git reference")
         return value
 
-    def _stdout(self, args):
+    def _stdout(self, args: Sequence[str]) -> str:
         _, stdout = self._run(args)
         return stdout
 
-    def _run(self, args, allowed_returncodes=(0,)):
+    def _run(
+        self,
+        args: Sequence[str],
+        allowed_returncodes: tuple[int, ...] = (0,),
+    ) -> tuple[int, str]:
         command = [
             self.git_bin,
             "--no-pager",
@@ -241,7 +269,7 @@ class GitClient:
             raise GitClientError("Git command failed") from exc
         return completed.returncode, stdout
 
-    def _environment(self):
+    def _environment(self) -> dict[str, str]:
         env = os.environ.copy()
         env["GIT_LITERAL_PATHSPECS"] = "1"
         env["GIT_TERMINAL_PROMPT"] = "0"

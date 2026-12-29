@@ -5,7 +5,13 @@ from pathlib import Path
 
 import pytest
 
-from git_client import GitClient, GitClientError, GitTimeoutError, read_timeout_seconds
+from pr_diff_notifier.core.errors import AnalysisError
+from pr_diff_notifier.core.git_client import (
+    GitClient,
+    GitClientError,
+    GitTimeoutError,
+    read_timeout_seconds,
+)
 from tests.conftest import changed_contents
 
 
@@ -26,8 +32,10 @@ def _marker_script(path, marker, body="exit 0"):
 
 def test_source_tree_has_no_shell_execution():
     root = Path(__file__).resolve().parents[1]
-    for relative in ("pr_diff_tracker.py", "git_client.py"):
-        source = (root / relative).read_text(encoding="utf-8")
+    source_files = [root / "pr_diff_tracker.py", *(root / "src" / "pr_diff_notifier").rglob("*.py")]
+    assert len(source_files) > 2
+    for file_path in source_files:
+        source = file_path.read_text(encoding="utf-8")
         assert "shell=True" not in source
         assert "os.system" not in source
         assert " | grep " not in source
@@ -54,8 +62,6 @@ def test_malicious_ref_does_not_execute_injected_command(git_repo, tmp_path, not
     git_repo.commit_all("add toml", "Base Author", "base@example.com")
     marker = tmp_path / "injected_from_ref"
 
-    from errors import AnalysisError
-
     with pytest.raises(AnalysisError):
         notifier.get_changed_lines(
             "app.toml",
@@ -67,8 +73,6 @@ def test_malicious_ref_does_not_execute_injected_command(git_repo, tmp_path, not
 
 def test_malicious_branch_name_does_not_execute_injected_command(git_repo, tmp_path, notifier):
     marker = tmp_path / "injected_from_branch"
-
-    from errors import AnalysisError
 
     with pytest.raises(AnalysisError):
         notifier.get_changed_files(
@@ -227,9 +231,7 @@ def test_public_functions_handle_timeout_without_hanging(git_repo, notifier, mon
     def raise_timeout(*args, **kwargs):
         raise subprocess.TimeoutExpired(cmd=args[0] if args else "git", timeout=0.1)
 
-    monkeypatch.setattr("git_client.subprocess.run", raise_timeout)
-
-    from errors import AnalysisError
+    monkeypatch.setattr("pr_diff_notifier.core.git_client.subprocess.run", raise_timeout)
 
     with pytest.raises(AnalysisError):
         notifier.get_changed_lines("app.toml", "HEAD", "HEAD")
@@ -252,8 +254,6 @@ def test_timeout_configuration_reads_environment(monkeypatch):
 
 
 def test_git_errors_do_not_print_command_output(git_repo, notifier, capsys):
-    from errors import AnalysisError
-
     with pytest.raises(AnalysisError):
         notifier.get_changed_lines("app.toml", "not-a-commit", "HEAD")
     captured = capsys.readouterr()

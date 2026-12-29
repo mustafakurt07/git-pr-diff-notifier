@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 EXIT_SUCCESS = 0
 EXIT_POLICY_VIOLATION = 1
 EXIT_CONFIGURATION = 2
@@ -10,7 +12,7 @@ class NotifierError(Exception):
     category = "error"
     default_message = "Operation failed."
 
-    def __init__(self, message=None):
+    def __init__(self, message: str | None = None) -> None:
         self.public_message = message or self.default_message
         super().__init__(self.public_message)
 

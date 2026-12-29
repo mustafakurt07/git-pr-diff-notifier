@@ -22,7 +22,7 @@ def test_send_email_builds_html_message_and_uses_smtp(reload_notifier):
     assert result.delivered is True
     assert result.message == "Email sent successfully!"
 
-    smtp_cls.assert_called_once_with("smtp.example.com", "587")
+    smtp_cls.assert_called_once_with("smtp.example.com", 587)
     smtp.starttls.assert_called_once_with()
     smtp.send_message.assert_called_once()
     smtp.quit.assert_called_once_with()

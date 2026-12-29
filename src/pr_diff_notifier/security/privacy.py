@@ -1,11 +1,13 @@
+from __future__ import annotations
+
 import html
 import os
 import re
+from collections.abc import Iterable, Mapping
 from urllib.parse import quote, urlparse
 
-
 REDACTED = "[REDACTED]"
-DETAIL_TRUE_VALUES = {"1", "true", "yes", "on", "detailed"}
+DETAIL_TRUE_VALUES = frozenset({"1", "true", "yes", "on", "detailed"})
 HOSTNAME_PATTERN = re.compile(r"\A[A-Za-z0-9.-]+\Z")
 SECRET_PATTERNS = (
     re.compile(
@@ -21,13 +23,13 @@ SECRET_PATTERNS = (
 )
 
 
-def escape_html(value):
+def escape_html(value: object) -> str:
     if value is None:
         return ""
     return html.escape(str(value), quote=True)
 
 
-def redact_secrets(value):
+def redact_secrets(value: object) -> str:
     if value is None:
         return ""
     redacted = str(value)
@@ -36,19 +38,24 @@ def redact_secrets(value):
     return redacted
 
 
-def is_detailed_report(raw_value=None):
+def is_detailed_report(
+    raw_value: object = None,
+    *,
+    env: Mapping[str, str] | None = None,
+) -> bool:
     if raw_value is None:
-        raw_value = os.environ.get("PR_REPORT_DETAIL", "")
+        source_env = os.environ if env is None else env
+        raw_value = source_env.get("PR_REPORT_DETAIL", "")
     return str(raw_value).strip().lower() in DETAIL_TRUE_VALUES
 
 
-def sanitize_header_value(value):
+def sanitize_header_value(value: object) -> str:
     if value is None:
         return ""
     return str(value).replace("\r", " ").replace("\n", " ").strip()
 
 
-def normalize_hostname(value):
+def normalize_hostname(value: object) -> str | None:
     if value is None:
         return None
     text = str(value).strip()
@@ -66,21 +73,39 @@ def normalize_hostname(value):
     return host.lower()
 
 
-def trusted_report_hosts(git_hostname=None, collection_uri=None):
-    hosts = set()
+def trusted_report_hosts(
+    git_hostname: str | None = None,
+    collection_uri: str | None = None,
+    *,
+    env: Mapping[str, str] | None = None,
+) -> set[str]:
+    source_env = os.environ if env is None else env
+    hosts: set[str] = set()
     configured_host = normalize_hostname(
-        git_hostname if git_hostname is not None else os.environ.get("GIT_HOSTNAME", "your-pr-system.com")
+        git_hostname
+        if git_hostname is not None
+        else source_env.get("GIT_HOSTNAME", "your-pr-system.com")
     )
     if configured_host:
         hosts.add(configured_host)
-    collection = collection_uri if collection_uri is not None else os.environ.get("SYSTEM_COLLECTIONURI", "")
+    collection = (
+        collection_uri
+        if collection_uri is not None
+        else source_env.get("SYSTEM_COLLECTIONURI", "")
+    )
     collection_host = normalize_hostname(collection) if collection else None
     if collection_host:
         hosts.add(collection_host)
     return hosts
 
 
-def build_pr_url(git_hostname, organization, project, repo_name, pr_id):
+def build_pr_url(
+    git_hostname: str | None,
+    organization: str,
+    project: str,
+    repo_name: str,
+    pr_id: str,
+) -> str | None:
     host = normalize_hostname(git_hostname)
     if not host or not pr_id:
         return None
@@ -91,7 +116,10 @@ def build_pr_url(git_hostname, organization, project, repo_name, pr_id):
     return "https://" + host + "/" + path
 
 
-def validate_pr_url(url, trusted_hosts):
+def validate_pr_url(
+    url: str | None,
+    trusted_hosts: Iterable[str],
+) -> str | None:
     if not url:
         return None
     parsed = urlparse(url)

@@ -3,13 +3,13 @@ from dataclasses import FrozenInstanceError
 
 import pytest
 
-from git_client import (
+from pr_diff_notifier.core.git_client import (
     GitClient,
     GitMergeBaseError,
     GitRefNotFoundError,
     GitShallowCloneError,
 )
-from scan_context import ScanContext, list_changed_files
+from pr_diff_notifier.core.scan_context import ScanContext, list_changed_files
 from tests.conftest import changed_contents, decode_html_body
 from tests.test_notifier_main import _base_env, _run_main
 

@@ -1,64 +1,76 @@
+"""Legacy script entrypoint and compatibility wrapper for pr_diff_notifier.
+
+Prefer invoking the installed CLI (`pr-diff-notifier scan`) or importing from
+the `pr_diff_notifier` package directly.
+"""
+
+from __future__ import annotations
+
 import os
-import sys
 import smtplib
+import sys
+from pathlib import Path
 
-from email.mime.text import MIMEText
-from email.mime.multipart import MIMEMultipart
+_SRC_DIR = Path(__file__).resolve().parent / "src"
+if _SRC_DIR.is_dir() and str(_SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(_SRC_DIR))
 
-from diff_analysis import parse_unified_diff
-from errors import (
+from pr_diff_notifier.core.config import DEFAULT_EXTENSION  # noqa: E402
+from pr_diff_notifier.core.errors import (  # noqa: E402
+    EXIT_ANALYSIS,
     AnalysisError,
     NotifierError,
-    NotificationError,
-    RenderingError,
 )
-from git_client import (
-    GitClient,
-    GitClientError,
-    GitMergeBaseError,
-    GitRefNotFoundError,
-    GitShallowCloneError,
-)
-from html_report import render_html_report, render_subject
-from privacy import (
-    build_pr_url,
-    is_detailed_report,
-    sanitize_header_value,
-    trusted_report_hosts,
-    validate_pr_url,
-)
-from report_models import DeliveryResult, PullRequestReport
-from runtime_config import validate_notification_environment, validate_scan_environment
-from sanitized_log import log_error, log_info
-from scan_context import (
+from pr_diff_notifier.core.git_client import GitClientError  # noqa: E402
+from pr_diff_notifier.core.models import DeliveryResult, FileChange  # noqa: E402
+from pr_diff_notifier.core.scan_context import (  # noqa: E402
     ScanContext,
-    diff_file_against_scan,
     list_changed_files,
     scan_commit_messages,
 )
+from pr_diff_notifier.core.service import (  # noqa: E402
+    analyze_changed_file as _analyze_changed_file,
+    lookup_author,
+    run_scan_workflow,
+)
+from pr_diff_notifier.notifications.email import (  # noqa: E402
+    send_email as _send_email,
+)
+from pr_diff_notifier.providers.azure_devops import (  # noqa: E402
+    load_azure_devops_scan,
+)
+from pr_diff_notifier.reporters.html_report import (  # noqa: E402
+    render_html_report,
+    render_subject,
+)
+from pr_diff_notifier.security.sanitized_log import log_error  # noqa: E402
 
-# Configuration (Replace with your SMTP and team emails)
-SMTP_SERVER = os.environ.get("SMTP_SERVER")
-SMTP_PORT = os.environ.get("SMTP_PORT")
-EMAIL_USER = os.environ.get("EMAIL_USER")
-TEAM_EMAIL = os.environ.get("TEAM_EMAIL")
 
-REPO_DIR = os.getenv('BUILD_REPOSITORY_LOCALPATH')
-DEFAULT_EXTENSION = "toml,kts,gradle,pro"
-CONFIGURATION_TEAM = os.getenv("CONFIG_REVIEW_TEAM", TEAM_EMAIL)
-
-
-def analyze_changed_file(context, file_path, include_authors=True):
-    diff = diff_file_against_scan(context, file_path)
-    author_lookup = get_author if include_authors else None
-    return parse_unified_diff(file_path, diff, author_lookup)
+def analyze_changed_file(
+    context: ScanContext,
+    file_path: str,
+    include_authors: bool = True,
+) -> FileChange | None:
+    return _analyze_changed_file(
+        context,
+        file_path,
+        include_authors=include_authors,
+    )
 
 
-def get_changed_lines_for_scan(context, file_path, include_authors=True):
+def get_changed_lines_for_scan(
+    context: ScanContext,
+    file_path: str,
+    include_authors: bool = True,
+) -> FileChange | None:
     return analyze_changed_file(context, file_path, include_authors=include_authors)
 
 
-def get_changed_lines(file_path, base_commit, target_commit):
+def get_changed_lines(
+    file_path: str,
+    base_commit: str,
+    target_commit: str,
+) -> FileChange | None:
     try:
         context = ScanContext.resolve(os.getcwd(), base_commit, target_commit)
         return get_changed_lines_for_scan(context, file_path, include_authors=True)
@@ -72,17 +84,20 @@ def get_changed_lines(file_path, base_commit, target_commit):
         raise AnalysisError("Error occurred") from error
 
 
-def get_author(file_path, line_number):
-    try:
-        return GitClient().blame_author(file_path, line_number)
-    except GitClientError:
-        return "Unknown"
+def get_author(file_path: str, line_number: int) -> str:
+    return lookup_author(file_path, line_number, repository_path=os.getcwd())
 
 
-def get_changed_files(extensions, base_branch, current_branch):
+def get_changed_files(
+    extensions: list[str] | tuple[str, ...],
+    base_branch: str,
+    current_branch: str,
+) -> list[str]:
     try:
         context = ScanContext.from_branch_scan(
-            os.getcwd(), base_branch, current_branch
+            os.getcwd(),
+            base_branch,
+            current_branch,
         )
         return list_changed_files(context, extensions)
     except GitClientError as error:
@@ -93,10 +108,12 @@ def get_changed_files(extensions, base_branch, current_branch):
         raise AnalysisError("Git operation failed") from error
 
 
-def get_commit_messages(base_branch, current_branch):
+def get_commit_messages(base_branch: str, current_branch: str) -> str:
     try:
         context = ScanContext.from_branch_scan(
-            os.getcwd(), base_branch, current_branch
+            os.getcwd(),
+            base_branch,
+            current_branch,
         )
         messages = scan_commit_messages(context)
         return messages[0] if messages else "No commit message found"
@@ -108,132 +125,24 @@ def get_commit_messages(base_branch, current_branch):
         raise AnalysisError("Error occurred") from error
 
 
-def send_email(subject, body):
-    validate_notification_environment()
-
-    msg = MIMEMultipart()
-    msg['From'] = EMAIL_USER
-    msg['To'] = CONFIGURATION_TEAM
-    msg['Subject'] = sanitize_header_value(subject)
-    msg['Cc'] = TEAM_EMAIL
-
-    msg.attach(MIMEText(body, 'html'))
-
-    try:
-        server = smtplib.SMTP(SMTP_SERVER, SMTP_PORT)
-        server.starttls()
-        server.send_message(msg)
-        server.quit()
-        log_info("Email sent successfully!")
-        return DeliveryResult(True, "Email sent successfully!")
-    except Exception:
-        log_error("Failed to send email.")
-        return DeliveryResult(False, "Failed to send email.")
+def send_email(subject: str, body: str) -> DeliveryResult:
+    return _send_email(subject, body, smtp_factory=smtplib.SMTP)
 
 
-def _scan_failure_message(error):
-    if isinstance(error, GitShallowCloneError):
-        return "Unable to scan: shallow clone does not contain merge base."
-    if isinstance(error, GitRefNotFoundError):
-        return "Unable to scan: required Git reference was not found."
-    if isinstance(error, GitMergeBaseError):
-        return "Unable to scan: merge base could not be resolved."
-    return "Unable to scan: git operation failed."
-
-
-def _collect_file_changes(context, changed_files, include_authors):
-    file_changes = []
-    for file_path in changed_files:
-        try:
-            change = get_changed_lines_for_scan(
-                context, file_path, include_authors=include_authors
-            )
-        except GitClientError as error:
-            raise AnalysisError("Diff failed") from error
-        if change and change.lines:
-            file_changes.append(change)
-    return file_changes
-
-
-def _run_scan():
-    extensions = (
-        [ext.strip() for ext in sys.argv[1].split(',')] if len(sys.argv) >= 2
-        else DEFAULT_EXTENSION.split(',')
+def _run_scan(argv: list[str] | None = None) -> DeliveryResult | None:
+    args = sys.argv if argv is None else argv
+    raw_extensions = args[1] if len(args) >= 2 else None
+    scan_config, metadata = load_azure_devops_scan(extensions=raw_extensions)
+    return run_scan_workflow(
+        scan_config,
+        metadata,
+        render_body=render_html_report,
+        render_subject=render_subject,
+        deliver_notification=send_email,
     )
 
-    repo_dir, commit_hash = validate_scan_environment()
-    base_branch = os.getenv('SYSTEM_PULLREQUEST_TARGETBRANCH', 'development').replace('refs/heads/', '')
-    current_branch = os.getenv('SYSTEM_PULLREQUEST_SOURCEBRANCH', 'HEAD').replace('refs/heads/', '')
-    organization = os.getenv('SYSTEM_COLLECTIONURI', '').rstrip('/').split('/')[-1]
-    project = os.getenv('SYSTEM_TEAMPROJECT', '')
-    repo_name = os.getenv('BUILD_REPOSITORY_NAME', '')
-    pr_id = os.getenv('SYSTEM_PULLREQUEST_PULLREQUESTID', '')
-    pr_title = os.getenv('SYSTEM_PULLREQUEST_TITLE', current_branch)
-    git_host_name = os.getenv("GIT_HOSTNAME", "your-pr-system.com")
-    detail_enabled = is_detailed_report()
 
-    os.chdir(repo_dir)
-
-    try:
-        context = ScanContext.from_branch_scan(
-            repo_dir,
-            base_branch,
-            current_branch,
-            head_commit=commit_hash,
-        )
-        changed_files = list_changed_files(context, extensions)
-        messages = scan_commit_messages(context)
-        commit_message = messages[0] if messages else "No commit message found"
-        file_changes = _collect_file_changes(
-            context, changed_files, include_authors=detail_enabled
-        )
-    except GitClientError as error:
-        raise AnalysisError(_scan_failure_message(error)) from error
-
-    if not changed_files:
-        log_info("No relevant file changes found.")
-        return
-
-    trusted_hosts = trusted_report_hosts(
-        git_hostname=git_host_name,
-        collection_uri=os.getenv("SYSTEM_COLLECTIONURI", ""),
-    )
-    pr_link = None
-    if pr_id:
-        pr_link = validate_pr_url(
-            build_pr_url(git_host_name, organization, project, repo_name, pr_id),
-            trusted_hosts,
-        )
-
-    report = PullRequestReport(
-        title=pr_title,
-        base_branch=base_branch,
-        pr_url=pr_link,
-        files=tuple(file_changes),
-        detail_enabled=detail_enabled,
-        commit_message=commit_message if detail_enabled else None,
-    )
-    try:
-        email_body = render_html_report(report, trusted_hosts)
-        subject = render_subject(
-            sanitize_header_value(base_branch),
-            sanitize_header_value(pr_title),
-        )
-    except RenderingError:
-        raise
-    except Exception as error:
-        raise RenderingError("Report rendering failed.") from error
-
-    if not file_changes:
-        log_info("No changes in specified file types, no email sent.")
-        return
-
-    result = send_email(subject, email_body)
-    if not result.delivered:
-        raise NotificationError(result.message)
-
-
-def main():
+def main() -> None:
     try:
         _run_scan()
     except NotifierError as error:
@@ -241,7 +150,7 @@ def main():
         sys.exit(error.exit_code)
     except Exception:
         log_error("Unexpected error.")
-        sys.exit(3)
+        sys.exit(EXIT_ANALYSIS)
 
 
 if __name__ == "__main__":

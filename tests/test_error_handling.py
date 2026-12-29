@@ -2,7 +2,7 @@ from unittest.mock import patch
 
 import pytest
 
-from errors import (
+from pr_diff_notifier.core.errors import (
     AnalysisError,
     ConfigurationError,
     EXIT_ANALYSIS,
@@ -14,9 +14,9 @@ from errors import (
     NotificationError,
     RenderingError,
 )
-from git_client import GitClientError, GitRefNotFoundError
-from html_report import render_html_report
-from report_models import DeliveryResult, PullRequestReport
+from pr_diff_notifier.core.git_client import GitClientError, GitRefNotFoundError
+from pr_diff_notifier.core.models import DeliveryResult, PullRequestReport
+from pr_diff_notifier.reporters.html_report import render_html_report
 from tests.test_notifier_main import _base_env, _prepare_toml_change, _run_main
 
 

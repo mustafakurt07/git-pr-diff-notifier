@@ -1,8 +1,21 @@
-from errors import RenderingError
-from privacy import escape_html, redact_secrets, validate_pr_url
+from __future__ import annotations
+
+from collections.abc import Iterable
+
+from pr_diff_notifier.core.errors import RenderingError
+from pr_diff_notifier.core.models import FileChange, LineChange, PullRequestReport
+from pr_diff_notifier.security.privacy import (
+    escape_html,
+    redact_secrets,
+    sanitize_header_value,
+    validate_pr_url,
+)
 
 
-def render_html_report(report, trusted_hosts):
+def render_html_report(
+    report: PullRequestReport,
+    trusted_hosts: Iterable[str],
+) -> str:
     try:
         return _render_html_report(report, trusted_hosts)
     except RenderingError:
@@ -11,7 +24,10 @@ def render_html_report(report, trusted_hosts):
         raise RenderingError("Report rendering failed.") from exc
 
 
-def _render_html_report(report, trusted_hosts):
+def _render_html_report(
+    report: PullRequestReport,
+    trusted_hosts: Iterable[str],
+) -> str:
     title = escape_html(report.title)
     base_branch = escape_html(report.base_branch)
     safe_url = validate_pr_url(report.pr_url, trusted_hosts)
@@ -47,28 +63,24 @@ def _render_html_report(report, trusted_hosts):
     return "".join(parts)
 
 
-def render_subject(base_branch, title):
-    safe_branch = escape_html(base_branch)
-    safe_title = escape_html(title)
+def render_subject(base_branch: str, title: str) -> str:
+    safe_branch = escape_html(sanitize_header_value(base_branch))
+    safe_title = escape_html(sanitize_header_value(title))
     return f"[PR] {safe_branch} - Changes in {safe_title}"
 
 
-def _render_file_change(file_change, detail_enabled):
+def _render_file_change(file_change: FileChange, detail_enabled: bool) -> str:
     path = escape_html(file_change.path)
-    summary = (
-        f"{file_change.added_count} added, {file_change.deleted_count} deleted"
-    )
+    summary = f"{file_change.added_count} added, {file_change.deleted_count} deleted"
     if not detail_enabled:
         return f"<li><b>{path}</b> ({summary})</li>"
 
-    rendered_lines = []
-    for line in file_change.lines:
-        rendered_lines.append(_render_line_change(line))
+    rendered_lines = [_render_line_change(line) for line in file_change.lines]
     details = "<br>".join(rendered_lines)
     return f"<li><b>{path}</b> ({summary})<br>{details}</li>"
 
 
-def _render_line_change(line):
+def _render_line_change(line: LineChange) -> str:
     content = escape_html(redact_secrets(line.content))
     author = escape_html(line.author) if line.author else ""
     if line.kind == "deleted":

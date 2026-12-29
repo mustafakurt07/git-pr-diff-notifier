@@ -45,3 +45,13 @@ The following public API and process results changed:
 - `get_changed_files()` raises `AnalysisError` instead of returning `[]` after a Git failure.
 - `get_commit_messages()` raises `AnalysisError` instead of returning `Error occurred`.
 - Exit code `1` is reserved and unused.
+
+## Issue #006
+
+The following packaging, CLI, and runtime configuration changes are reflected in the test suite:
+
+- Internal modules moved from repository-root flat scripts into `src/pr_diff_notifier/` (`core`, `providers`, `reporters`, `notifications`, `security`, `cli`). Existing tests now import from `pr_diff_notifier.*` while retaining legacy `pr_diff_tracker.py` compatibility coverage.
+- `send_email()` reads and validates SMTP configuration at runtime instead of import time and passes the validated integer port (e.g., `587`) to `smtplib.SMTP`.
+- Process working directory is never mutated (`os.chdir` removed); scans pass explicit `repository_path` to `GitClient`.
+- New CLI and packaging tests cover `--help`, `--version`, `scan`, standardized exit codes, privacy-first defaults, decoupling of `core`, and legacy script execution outside the repository.
+
