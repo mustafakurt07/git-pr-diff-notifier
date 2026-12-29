@@ -17,6 +17,7 @@ from pr_diff_notifier.core.git_client import (
     GitShallowCloneError,
 )
 from pr_diff_notifier.core.models import (
+    ChangedFileEntry,
     DeliveryResult,
     FileChange,
     PullRequestMetadata,
@@ -26,7 +27,7 @@ from pr_diff_notifier.core.models import (
 from pr_diff_notifier.core.scan_context import (
     ScanContext,
     diff_file_against_scan,
-    list_changed_files,
+    discover_changed_files,
     scan_commit_messages,
 )
 from pr_diff_notifier.security.sanitized_log import log_info
@@ -60,14 +61,38 @@ def lookup_author(
         return "Unknown"
 
 
-def analyze_changed_file(
+def find_file_entry(
     context: ScanContext,
     file_path: str,
+) -> ChangedFileEntry | None:
+    entries = context.client().diff_name_status(
+        context.merge_base_sha,
+        context.head_sha,
+    )
+    for entry in entries:
+        if entry.new_path == file_path:
+            return entry
+    for entry in entries:
+        if entry.old_path == file_path:
+            return entry
+    return None
+
+
+def analyze_changed_file(
+    context: ScanContext,
+    target: ChangedFileEntry | str,
     *,
     include_authors: bool = True,
     author_lookup: AuthorLookup | None = None,
 ) -> FileChange | None:
-    diff = diff_file_against_scan(context, file_path)
+    if isinstance(target, str):
+        entry = find_file_entry(context, target)
+        if entry is None:
+            return None
+    else:
+        entry = target
+
+    diff = diff_file_against_scan(context, entry)
     if not include_authors:
         resolved_lookup: AuthorLookup | None = None
     elif author_lookup is not None:
@@ -78,28 +103,37 @@ def analyze_changed_file(
         def resolved_lookup(path: str, line_number: int) -> str:
             return lookup_author(path, line_number, client=git_client)
 
-    return parse_unified_diff(file_path, diff, resolved_lookup)
+    return parse_unified_diff(
+        entry.path,
+        diff,
+        resolved_lookup,
+        status=entry.status,
+        old_path=entry.old_path,
+        new_path=entry.new_path,
+        similarity=entry.similarity,
+        allow_empty=True,
+    )
 
 
 def collect_file_changes(
     context: ScanContext,
-    changed_files: Iterable[str],
+    changed_files: Iterable[ChangedFileEntry | str],
     *,
     include_authors: bool = True,
     author_lookup: AuthorLookup | None = None,
 ) -> tuple[FileChange, ...]:
     file_changes: list[FileChange] = []
-    for file_path in changed_files:
+    for target in changed_files:
         try:
             change = analyze_changed_file(
                 context,
-                file_path,
+                target,
                 include_authors=include_authors,
                 author_lookup=author_lookup,
             )
         except GitClientError as error:
             raise AnalysisError("Diff failed") from error
-        if change and change.lines:
+        if change is not None:
             file_changes.append(change)
     return tuple(file_changes)
 
@@ -119,7 +153,7 @@ def scan_pull_request(
             head_commit=scan_config.commit_hash,
             client=client,
         )
-        changed_files = tuple(list_changed_files(context, scan_config.extensions))
+        changed_files = tuple(discover_changed_files(context, scan_config.extensions))
         messages = scan_commit_messages(context)
         commit_message = messages[0] if messages else "No commit message found"
         file_changes = collect_file_changes(

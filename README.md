@@ -4,9 +4,11 @@ A privacy-first pull request diff notifier that detects changes in sensitive rep
 
 ## Features
 
-- **Privacy-first reporting by default:** Sends file names and added/deleted counts without leaking raw source lines, author names, or commit messages unless explicitly opted in.
+- **Privacy-first reporting by default:** Sends file status, paths (`old → new` for renames/copies), and added/deleted counts without leaking raw source lines, author names, or commit messages unless explicitly opted in.
+- **Full file-status detection:** Detects added (`A`), modified (`M`), deleted (`D`), renamed (`R`), copied (`C`), and type-changed (`T`) files via NUL-delimited `git diff --name-status -z`, including zero-hunk changes (pure renames, mode changes, binary files, and empty files).
+- **Accurate monitoring rules:** Matches exact normalized file extensions (case-insensitive dot-prefixed suffixes) and `build-logic` paths against both old and new paths for renames and copies, with safe handling for Unicode, spaces, tabs, and newlines in filenames.
 - **Secret redaction and HTML escaping:** Detailed reports redact common credentials/tokens before escaping untrusted fields.
-- **Merge-base aware Git scanning:** Compares `merge_base..head` with secure argument-list execution (`shell=False`, literal pathspecs, command timeouts).
+- **Merge-base aware Git scanning:** Compares `merge_base..head` with secure argument-list execution (`shell=False`, literal pathspecs, command timeouts) and explicit rename/copy thresholds (`-M50%`, `-C50%`, `--find-copies-harder`).
 - **Standardized exit codes:** Predictable CI failure categories for configuration, Git/analysis/rendering, and notification delivery.
 - **Installable CLI & legacy compatibility:** Ships as a modern `src`-layout Python package with the `pr-diff-notifier` CLI while retaining `pr_diff_tracker.py` for existing pipelines.
 

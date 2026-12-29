@@ -55,3 +55,14 @@ The following packaging, CLI, and runtime configuration changes are reflected in
 - Process working directory is never mutated (`os.chdir` removed); scans pass explicit `repository_path` to `GitClient`.
 - New CLI and packaging tests cover `--help`, `--version`, `scan`, standardized exit codes, privacy-first defaults, decoupling of `core`, and legacy script execution outside the repository.
 
+## Issue #007
+
+The following legacy bugs were fixed and test expectations updated accordingly:
+
+- Deleted files (`D`) are now included in change discovery and reported instead of being omitted by `--diff-filter=MARC`.
+- Extension matching now uses exact normalized dot-prefixed suffixes on the basename with a non-empty stem (`toml` no longer matches `mytoml`, and empty extensions no longer match all files).
+- Renames (`R`) and copies (`C`) are detected via `git diff --name-status -z -M50% -C50% --find-copies-harder`, monitored against both `old_path` and `new_path`, and diffed with rename/copy context so pure renames report `FileChangeStatus.RENAMED` with zero spurious added lines.
+- File-level changes without textual diff hunks (pure renames/copies, mode changes, binary files, empty files) are preserved and trigger notifications.
+- HTML summaries now include file status, optional similarity score, `old_path → new_path` for renames/copies, and `binary file` / `mode changed` / `no text diff` indicators while preserving privacy-first defaults.
+
+

@@ -73,3 +73,22 @@ Global working-directory mutation (`os.chdir`) and import-time environment reads
 
 Root `pr_diff_tracker.py` remains as a thin compatibility wrapper delegating to `pr_diff_notifier` so legacy script invocations and Azure DevOps pipelines continue to work with identical exit codes and privacy defaults.
 
+## Issue #007: advanced file change detection
+
+Diff discovery now uses NUL-delimited `git diff --name-status -z --diff-filter=AMDRCT` over the immutable `merge_base_sha..head_sha` range (`GitClient.diff_name_status` and `parse_name_status_z`), producing typed `ChangedFileEntry` records with `FileChangeStatus` (`A`, `M`, `D`, `R`, `C`, `T`), `old_path`, `new_path`, and optional `similarity` score.
+
+### Rename and copy detection thresholds & performance trade-offs
+
+- Default flags: `-M50%` (`DEFAULT_RENAME_THRESHOLD = 50`), `-C50%` (`DEFAULT_COPY_THRESHOLD = 50`), and `--find-copies-harder` (`DEFAULT_FIND_COPIES_HARDER = True`).
+- Why `--find-copies-harder`: plain `-C` only inspects files modified in the same diff as copy sources, so copying an unmodified template/build file (e.g. `cp base.toml copy.toml`) would be misreported as `A`. Enabling `--find-copies-harder` catches copies from unmodified tree objects.
+- Performance trade-off: `--find-copies-harder` inspects unmodified repository entries as copy candidates, which is fast on typical repositories and PRs (and bounded by Git's `diff.renameLimit` and `GIT_COMMAND_TIMEOUT`), but can add overhead on very large monorepos. `GitClient.diff_name_status()` and `diff_text()` expose `rename_threshold`, `copy_threshold`, and `find_copies_harder` so future configuration can tune or disable harder copy search.
+
+### Matching, diff isolation, and zero-hunk preservation
+
+- Extension matching normalizes extensions to dot-prefixed lowercase suffixes on the file basename with a non-empty stem (preventing `toml` from matching `mytoml` or empty strings from matching everything), while preserving `build-logic` path monitoring.
+- Monitoring rules evaluate both `old_path` and `new_path` for renamed and copied files so moving or copying a sensitive file out of a monitored suffix or `build-logic` path is still reported.
+- Rename/copy diffs pass both paths with `-M`/`-C` and extract only the matching `rename from`/`copy from` section so concurrent edits to the source file do not leak into a copied file's diff.
+- `FileChange` now records `status`, `old_path`, `new_path`, `similarity`, `is_binary`, and `has_mode_change`. File-level changes with zero textual hunks (pure renames, pure copies, mode changes, binary files, empty added/deleted files) are preserved and reported in HTML summaries instead of being discarded.
+- Commit-pinned batch blame remains scoped to Issue #008.
+
+

@@ -10,13 +10,13 @@ This list records current behavior found while adding regression tests and track
 
 ## Git and diff behavior
 
-4. `list_changed_files()` uses `--diff-filter=MARC`, so deleted files never appear in the notification.
+4. Resolved in Issue #007: `diff_name_status()` uses `--diff-filter=AMDRCT` so deleted, added, modified, renamed, copied, and type-changed files are all reported.
 5. Resolved in Issue #003: file discovery, line diffs, and commit messages now share one merge-base SHA and one head SHA.
-6. `parse_unified_diff()` / `get_changed_lines()` previously invoked blame on metadata lines; metadata lines are skipped, but deleted-line attribution still queries `new_line_num`.
-7. Deleted-line attribution calls `author_lookup()` with the new-file line number. After a deletion, that line is a different surviving line, so the reported author is often the original author of the remaining text rather than the person who deleted it.
-8. `git blame` always inspects the current working tree. It does not pin blame to `BUILD_SOURCEVERSION` or the compared commits.
-9. A rename is listed under the destination path, then diffed against the base branch as if the destination were a new file. Unchanged renamed content is reported as added lines, often attributed to the original author.
-10. Extension matching uses `str.endswith(ext)` with no required dot. The filter `toml` matches both `app.toml` and a file named `mytoml`. An empty extension matches every path.
+6. Resolved in Issue #007: `parse_unified_diff()` tracks hunk state (`in_hunk`) and only parses `-`/`+` lines inside `@@` hunks, never calling blame on metadata lines.
+7. Deleted-line attribution calls `author_lookup()` with the new-file line number. After a deletion, that line is a different surviving line, so the reported author is often the original author of the remaining text rather than the person who deleted it. (Planned for Issue #008.)
+8. `git blame` always inspects the current working tree. It does not pin blame to `BUILD_SOURCEVERSION` or the compared commits. (Planned for Issue #008.)
+9. Resolved in Issue #007: renames and copies are detected via `diff --name-status -z -M50% -C50% --find-copies-harder`, monitored against both `old_path` and `new_path`, and diffed with rename/copy context so pure renames emit zero spurious added lines.
+10. Resolved in Issue #007: extension matching uses exact normalized lowercase dot-prefixed suffixes on the file basename with a non-empty stem, and ignores empty extension entries.
 11. `get_commit_messages()` / `scan_pull_request()` returns only the newest subject in `merge_base..head`. Older commit subjects in the same range are dropped.
 12. The default target branch is `development` when `SYSTEM_PULLREQUEST_TARGETBRANCH` is unset.
 
@@ -32,17 +32,18 @@ This list records current behavior found while adding regression tests and track
 17. Resolved in Issue #002: Git commands now run through `GitClient` with argument lists, literal pathspecs, validated refs, and no `shell=True`.
 18. Resolved in Issue #002: `blame_author()` parses `git blame --porcelain` in Python instead of piping through `grep`.
 
-## Remaining risks after Issue #006
+## Remaining risks after Issue #007
 
 19. Resolved in Issue #003: two-dot and three-dot ranges are no longer mixed. Scans use `merge_base..head`.
-20. SMTP authentication, deleted-file reporting, blame pinning, and rename handling are still open.
+20. SMTP authentication and commit-pinned batch blame (including deleted-line attribution) are still open (blame scheduled for Issue #008).
 21. Resolved in Issue #004: `send_email()` prints a generic failure message and no longer includes SMTP exception text.
 22. Branch names from CI are resolved as `origin/<branch>` after token checks, then as a local branch. Unusual but Git-legal branch characters other than leading dashes, `..`, and path separators are still accepted and then resolved to SHAs.
 23. Resolved in Issue #005: `get_changed_files()`, `get_changed_lines()`, and `get_commit_messages()` raise `AnalysisError` instead of mapping Git failures to empty or sentinel results.
-24. `--diff-filter=MARC` still omits deleted files. That remains a dedicated follow-up.
+24. Resolved in Issue #007: deleted files, pure renames/copies, mode changes, binary files, and zero-hunk changes are all detected and reported.
 25. Secret redaction covers common password, token, key, and private-key patterns. Unusual secret formats can still appear in detailed reports.
 26. Summary reporting is the default. Detailed source, author, and commit-message output requires `PR_REPORT_DETAIL` or `--detail`.
 27. Exit code 1 is reserved for a future policy-violation result and is unused.
 28. Resolved in Issue #006: import-time SMTP/repository configuration and global `os.chdir()` were removed.
 29. `render_subject()` currently HTML-escapes the plain-text email Subject header (`&` becomes `&amp;`); changing this should be coordinated with existing subject regression tests in a dedicated follow-up.
 30. Legacy `pr_diff_tracker.py` compatibility helpers (`get_changed_lines`, `get_author`, `get_changed_files`, `get_commit_messages`) still rely on `os.getcwd()` when called directly without a repository path, while `ScanContext`, `core.service`, and CLI `scan` operate without mutating CWD.
+31. `--find-copies-harder` inspects unmodified repository files as copy sources; very large monorepos may need configurable copy detection thresholds in a future configuration issue.

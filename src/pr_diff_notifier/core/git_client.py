@@ -7,8 +7,14 @@ from collections.abc import Iterable, Sequence
 from pathlib import Path
 
 from pr_diff_notifier.core.errors import GitError
+from pr_diff_notifier.core.models import ChangedFileEntry, FileChangeStatus
 
 DEFAULT_TIMEOUT_SECONDS = 30.0
+DEFAULT_DIFF_FILTER = "AMDRCT"
+DEFAULT_RENAME_THRESHOLD = 50
+DEFAULT_COPY_THRESHOLD = 50
+DEFAULT_FIND_COPIES_HARDER = True
+
 SHA_PATTERN = re.compile(r"\A[0-9a-f]{40}([0-9a-f]{24})?\Z")
 
 
@@ -86,6 +92,77 @@ def validate_line_number(line_number: object) -> int:
     return line_number
 
 
+def validate_similarity_threshold(value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise GitClientError("Invalid similarity threshold")
+    if not (0 <= value <= 100):
+        raise GitClientError("Invalid similarity threshold")
+    return value
+
+
+def parse_name_status_z(output: str) -> list[ChangedFileEntry]:
+    if not output:
+        return []
+
+    tokens = output.split("\0")
+    if tokens and tokens[-1] == "":
+        tokens.pop()
+
+    entries: list[ChangedFileEntry] = []
+    index = 0
+    total = len(tokens)
+    while index < total:
+        status_token = tokens[index]
+        index += 1
+        try:
+            status, similarity = FileChangeStatus.from_git_code(status_token)
+        except ValueError as exc:
+            raise GitClientError("Invalid git diff name-status output") from exc
+
+        if status in (FileChangeStatus.RENAMED, FileChangeStatus.COPIED):
+            if index + 1 >= total:
+                raise GitClientError("Truncated git diff name-status output")
+            old_path = tokens[index]
+            new_path = tokens[index + 1]
+            index += 2
+            if not old_path or not new_path:
+                raise GitClientError("Invalid empty path in git diff name-status output")
+            entries.append(
+                ChangedFileEntry(
+                    status=status,
+                    old_path=old_path,
+                    new_path=new_path,
+                    similarity=similarity,
+                )
+            )
+            continue
+
+        if index >= total:
+            raise GitClientError("Truncated git diff name-status output")
+        path = tokens[index]
+        index += 1
+        if not path:
+            raise GitClientError("Invalid empty path in git diff name-status output")
+
+        if status is FileChangeStatus.ADDED:
+            old_path, new_path = None, path
+        elif status is FileChangeStatus.DELETED:
+            old_path, new_path = path, None
+        else:
+            old_path, new_path = path, path
+
+        entries.append(
+            ChangedFileEntry(
+                status=status,
+                old_path=old_path,
+                new_path=new_path,
+                similarity=similarity,
+            )
+        )
+
+    return entries
+
+
 class GitClient:
     def __init__(
         self,
@@ -158,25 +235,33 @@ class GitClient:
         except GitClientError:
             return True
 
-    def diff_name_only(
+    def diff_name_status(
         self,
         base_sha: str,
         target_sha: str,
-        diff_filter: str,
-    ) -> list[str]:
+        *,
+        diff_filter: str = DEFAULT_DIFF_FILTER,
+        rename_threshold: int = DEFAULT_RENAME_THRESHOLD,
+        copy_threshold: int = DEFAULT_COPY_THRESHOLD,
+        find_copies_harder: bool = DEFAULT_FIND_COPIES_HARDER,
+    ) -> list[ChangedFileEntry]:
         revision_range = self._revision_range(base_sha, target_sha)
-        stdout = self._stdout(
-            [
-                "diff",
-                "--name-only",
-                "-z",
-                "--no-ext-diff",
-                "--no-textconv",
-                "--diff-filter=" + diff_filter,
-                revision_range,
-            ]
-        )
-        return [path for path in stdout.split("\0") if path]
+        safe_rename = validate_similarity_threshold(rename_threshold)
+        safe_copy = validate_similarity_threshold(copy_threshold)
+        command = [
+            "diff",
+            "--name-status",
+            "-z",
+            "--no-ext-diff",
+            "--no-textconv",
+            f"-M{safe_rename}%",
+            f"-C{safe_copy}%",
+        ]
+        if find_copies_harder:
+            command.append("--find-copies-harder")
+        command.extend([f"--diff-filter={diff_filter}", revision_range])
+        stdout = self._stdout(command)
+        return parse_name_status_z(stdout)
 
     def diff_text(
         self,
@@ -184,13 +269,31 @@ class GitClient:
         target_sha: str,
         path: str,
         unified: int | None = None,
+        *,
+        old_path: str | None = None,
+        rename_threshold: int = DEFAULT_RENAME_THRESHOLD,
+        copy_threshold: int = DEFAULT_COPY_THRESHOLD,
+        find_copies_harder: bool = DEFAULT_FIND_COPIES_HARDER,
     ) -> str:
         revision_range = self._revision_range(base_sha, target_sha)
         command = ["diff", "--no-ext-diff", "--no-textconv"]
         if unified is not None:
-            command.append("--unified=" + str(int(unified)))
-        command.extend([revision_range, "--", validate_pathspec(path)])
-        return self._stdout(command)
+            command.append(f"--unified={int(unified)}")
+
+        safe_path = validate_pathspec(path)
+        if old_path is not None and old_path != safe_path:
+            safe_old = validate_pathspec(old_path)
+            safe_rename = validate_similarity_threshold(rename_threshold)
+            safe_copy = validate_similarity_threshold(copy_threshold)
+            command.extend([f"-M{safe_rename}%", f"-C{safe_copy}%"])
+            if find_copies_harder:
+                command.append("--find-copies-harder")
+            command.extend([revision_range, "--", safe_old, safe_path])
+        else:
+            command.extend([revision_range, "--", safe_path])
+
+        _, stdout = self._run(command, decode_errors="replace")
+        return stdout
 
     def blame_author(self, path: str, line_number: int) -> str:
         safe_path = validate_pathspec(path)
@@ -237,6 +340,7 @@ class GitClient:
         self,
         args: Sequence[str],
         allowed_returncodes: tuple[int, ...] = (0,),
+        decode_errors: str = "strict",
     ) -> tuple[int, str]:
         command = [
             self.git_bin,
@@ -264,7 +368,7 @@ class GitClient:
             raise GitClientError("Git command failed")
 
         try:
-            stdout = completed.stdout.decode("utf-8")
+            stdout = completed.stdout.decode("utf-8", errors=decode_errors)
         except UnicodeDecodeError as exc:
             raise GitClientError("Git command failed") from exc
         return completed.returncode, stdout

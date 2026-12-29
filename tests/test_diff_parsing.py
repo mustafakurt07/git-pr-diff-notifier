@@ -117,7 +117,9 @@ def test_html_special_characters_remain_raw_in_analysis(git_repo, notifier):
     assert all("&lt;script&gt;" not in line.content for line in changes.lines)
 
 
-def test_rename_diff_against_base_treats_destination_as_new_file(git_repo, notifier):
+def test_pure_rename_preserves_metadata_without_spurious_added_lines(git_repo, notifier):
+    from pr_diff_notifier.core.models import FileChangeStatus
+
     git_repo.write("app.toml", "name = \"demo\"\n")
     git_repo.commit_all("add toml", "Base Author", "base@example.com")
 
@@ -127,6 +129,8 @@ def test_rename_diff_against_base_treats_destination_as_new_file(git_repo, notif
 
     changes = notifier.get_changed_lines("renamed.toml", "development", commit)
 
-    assert changes.lines[0].kind == "added"
-    assert changes.lines[0].author == "Base Author"
-    assert changes.lines[0].content == 'name = "demo"'
+    assert changes.status is FileChangeStatus.RENAMED
+    assert changes.old_path == "app.toml"
+    assert changes.new_path == "renamed.toml"
+    assert changes.similarity == 100
+    assert changes.lines == ()

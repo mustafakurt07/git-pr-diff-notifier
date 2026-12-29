@@ -8,7 +8,11 @@ from pr_diff_notifier.core.config import (
     validate_notification_environment,
     validate_scan_environment,
 )
-from pr_diff_notifier.core.diff_analysis import HUNK_PATTERN, parse_unified_diff
+from pr_diff_notifier.core.diff_analysis import (
+    HUNK_PATTERN,
+    extract_diff_section,
+    parse_unified_diff,
+)
 from pr_diff_notifier.core.errors import (
     EXIT_ANALYSIS,
     EXIT_CONFIGURATION,
@@ -23,17 +27,24 @@ from pr_diff_notifier.core.errors import (
     RenderingError,
 )
 from pr_diff_notifier.core.git_client import (
+    DEFAULT_COPY_THRESHOLD,
+    DEFAULT_DIFF_FILTER,
+    DEFAULT_FIND_COPIES_HARDER,
+    DEFAULT_RENAME_THRESHOLD,
     GitClient,
     GitClientError,
     GitMergeBaseError,
     GitRefNotFoundError,
     GitShallowCloneError,
     GitTimeoutError,
+    parse_name_status_z,
     read_timeout_seconds,
 )
 from pr_diff_notifier.core.models import (
+    ChangedFileEntry,
     DeliveryResult,
     FileChange,
+    FileChangeStatus,
     LineChange,
     PullRequestMetadata,
     PullRequestReport,
@@ -42,12 +53,17 @@ from pr_diff_notifier.core.models import (
 from pr_diff_notifier.core.scan_context import (
     ScanContext,
     diff_file_against_scan,
+    discover_changed_files,
     list_changed_files,
+    matches_monitored_path,
+    matches_monitoring_rules,
+    normalize_extensions,
     scan_commit_messages,
 )
 from pr_diff_notifier.core.service import (
     analyze_changed_file,
     collect_file_changes,
+    find_file_entry,
     lookup_author,
     run_scan_workflow,
     scan_failure_message,
@@ -56,8 +72,13 @@ from pr_diff_notifier.core.service import (
 
 __all__ = [
     "AnalysisError",
+    "ChangedFileEntry",
     "ConfigurationError",
+    "DEFAULT_COPY_THRESHOLD",
+    "DEFAULT_DIFF_FILTER",
     "DEFAULT_EXTENSION",
+    "DEFAULT_FIND_COPIES_HARDER",
+    "DEFAULT_RENAME_THRESHOLD",
     "DeliveryResult",
     "EXIT_ANALYSIS",
     "EXIT_CONFIGURATION",
@@ -65,6 +86,7 @@ __all__ = [
     "EXIT_POLICY_VIOLATION",
     "EXIT_SUCCESS",
     "FileChange",
+    "FileChangeStatus",
     "GitClient",
     "GitClientError",
     "GitError",
@@ -86,9 +108,16 @@ __all__ = [
     "analyze_changed_file",
     "collect_file_changes",
     "diff_file_against_scan",
+    "discover_changed_files",
+    "extract_diff_section",
+    "find_file_entry",
     "list_changed_files",
     "lookup_author",
+    "matches_monitored_path",
+    "matches_monitoring_rules",
+    "normalize_extensions",
     "parse_extensions",
+    "parse_name_status_z",
     "parse_unified_diff",
     "read_timeout_seconds",
     "run_scan_workflow",

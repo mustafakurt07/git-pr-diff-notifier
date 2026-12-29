@@ -69,7 +69,7 @@ def test_dotted_extension_matches_same_suffix(git_repo, notifier):
     assert "settings.gradle.kts" not in changed
 
 
-def test_suffix_without_dot_matches_filename_ending(git_repo, notifier):
+def test_exact_normalized_suffix_excludes_non_extension_match(git_repo, notifier):
     git_repo.write("mytoml", "plain\n")
     git_repo.write("app.toml", "name = \"demo\"\n")
     git_repo.commit_all("add suffix files", "Base Author", "base@example.com")
@@ -81,13 +81,13 @@ def test_suffix_without_dot_matches_filename_ending(git_repo, notifier):
     git_repo.commit_all("edit suffix files", "Feature Author", "feature@example.com")
     git_repo.fetch_origin()
 
-    changed = notifier.get_changed_files(["toml"], "development", "feature/xyz")
+    changed = notifier.get_changed_files(["toml", ""], "development", "feature/xyz")
 
     assert "app.toml" in changed
-    assert "mytoml" in changed
+    assert "mytoml" not in changed
 
 
-def test_deleted_files_are_omitted_by_current_diff_filter(git_repo, notifier):
+def test_deleted_files_are_included_in_changed_files(git_repo, notifier):
     git_repo.write("obsolete.toml", "gone = true\n")
     git_repo.write("keep.toml", "keep = true\n")
     git_repo.commit_all("add toml files", "Base Author", "base@example.com")
@@ -102,7 +102,7 @@ def test_deleted_files_are_omitted_by_current_diff_filter(git_repo, notifier):
     changed = notifier.get_changed_files(["toml"], "development", "feature/xyz")
 
     assert "keep.toml" in changed
-    assert "obsolete.toml" not in changed
+    assert "obsolete.toml" in changed
 
 
 def test_rename_reports_destination_path(git_repo, notifier):

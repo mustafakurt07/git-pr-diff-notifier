@@ -3,7 +3,12 @@ from __future__ import annotations
 from collections.abc import Iterable
 
 from pr_diff_notifier.core.errors import RenderingError
-from pr_diff_notifier.core.models import FileChange, LineChange, PullRequestReport
+from pr_diff_notifier.core.models import (
+    FileChange,
+    FileChangeStatus,
+    LineChange,
+    PullRequestReport,
+)
 from pr_diff_notifier.security.privacy import (
     escape_html,
     redact_secrets,
@@ -69,15 +74,42 @@ def render_subject(base_branch: str, title: str) -> str:
     return f"[PR] {safe_branch} - Changes in {safe_title}"
 
 
+def _format_file_path(file_change: FileChange) -> str:
+    if (
+        file_change.status in (FileChangeStatus.RENAMED, FileChangeStatus.COPIED)
+        and file_change.old_path is not None
+        and file_change.new_path is not None
+        and file_change.old_path != file_change.new_path
+    ):
+        return f"{escape_html(file_change.old_path)} → {escape_html(file_change.new_path)}"
+    return escape_html(file_change.path)
+
+
+def _format_file_summary(file_change: FileChange) -> str:
+    status_label = file_change.status.label
+    if file_change.similarity is not None:
+        status_label = f"{status_label} {file_change.similarity}%"
+
+    parts = [status_label]
+    if file_change.is_binary:
+        parts.append("binary file")
+    if file_change.has_mode_change:
+        parts.append("mode changed")
+    parts.append(f"{file_change.added_count} added, {file_change.deleted_count} deleted")
+    if not file_change.lines and not file_change.is_binary and not file_change.has_mode_change:
+        parts.append("no text diff")
+    return "; ".join(parts)
+
+
 def _render_file_change(file_change: FileChange, detail_enabled: bool) -> str:
-    path = escape_html(file_change.path)
-    summary = f"{file_change.added_count} added, {file_change.deleted_count} deleted"
-    if not detail_enabled:
-        return f"<li><b>{path}</b> ({summary})</li>"
+    display_path = _format_file_path(file_change)
+    summary = _format_file_summary(file_change)
+    if not detail_enabled or not file_change.lines:
+        return f"<li><b>{display_path}</b> ({summary})</li>"
 
     rendered_lines = [_render_line_change(line) for line in file_change.lines]
     details = "<br>".join(rendered_lines)
-    return f"<li><b>{path}</b> ({summary})<br>{details}</li>"
+    return f"<li><b>{display_path}</b> ({summary})<br>{details}</li>"
 
 
 def _render_line_change(line: LineChange) -> str:
