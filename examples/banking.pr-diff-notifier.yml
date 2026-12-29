@@ -1,0 +1,88 @@
+# Enterprise Banking / FinTech configuration example
+# Strict privacy-first summary mode, compliance-grade paths, and conservative limits.
+version: 1
+
+monitoring:
+  include:
+    - "security/**"
+    - "auth/**"
+    - "payments/**"
+    - "db/migrations/**"
+    - "config/production/**"
+  exclude:
+    - "**/testdata/**"
+    - "**/fixtures/**"
+
+rules:
+  - id: payment-and-ledger-controls
+    name: Payment, ledger, and cryptography changes
+    description: Escalate edits affecting transaction processing, auth, or encryption.
+    severity: critical
+    actions:
+      - notify
+      - audit
+    paths:
+      include:
+        - "payments/**"
+        - "security/**"
+        - "auth/**"
+      exclude:
+        - "**/testdata/**"
+    destinations:
+      - security-audit-email
+  - id: schema-migrations
+    name: Production database migration changes
+    severity: high
+    actions:
+      - notify
+    paths:
+      include:
+        - "db/migrations/**/*.sql"
+      extensions:
+        - sql
+    destinations:
+      - dba-review-email
+
+notifications:
+  destinations:
+    - id: security-audit-email
+      type: email
+      smtp_server: mail.bank-internal.example
+      smtp_port: 587
+      from_address: pr-guard@bank-internal.example
+      to:
+        - appsec-review@bank-internal.example
+      cc:
+        - compliance-audit@bank-internal.example
+      username_ref: env:PR_NOTIFIER_SMTP_USER
+      password_ref: env:PR_NOTIFIER_SMTP_PASSWORD
+    - id: dba-review-email
+      type: email
+      smtp_server: mail.bank-internal.example
+      smtp_port: 587
+      from_address: pr-guard@bank-internal.example
+      to:
+        - dba-team@bank-internal.example
+      username_ref: env:PR_NOTIFIER_SMTP_USER
+      password_ref: env:PR_NOTIFIER_SMTP_PASSWORD
+
+privacy:
+  report_mode: summary
+  redact_secrets: true
+  include_authors: false
+  include_commit_messages: false
+  trusted_hosts:
+    - dev.azure.com
+
+git:
+  base_branch: main
+  copy_detection: harder
+  rename_threshold: 50
+  copy_threshold: 50
+
+limits:
+  max_git_output_bytes: 5242880
+  max_changed_files: 200
+  max_diff_bytes: 1048576
+  max_diff_lines: 2000
+  max_report_bytes: 262144

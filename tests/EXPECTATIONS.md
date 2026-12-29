@@ -74,3 +74,13 @@ The following attribution, performance, and safety-limit behaviors are now enfor
 - Default summary-only mode performs zero `git blame` and zero `git log` subprocess calls.
 - Scan-scoped `BlameCache` caches parsed blame results by `(repository_path, commit_sha, path)` and propagates real Git/timeout/limit failures as `AnalysisError` rather than masking them as `"Unknown"`.
 - Copy detection (`PR_COPY_DETECTION`, `PR_RENAME_THRESHOLD`, `PR_COPY_THRESHOLD`) and size limits (`GIT_MAX_OUTPUT_BYTES`, `PR_MAX_CHANGED_FILES`, `PR_MAX_DIFF_BYTES`, `PR_MAX_DIFF_LINES`, `PR_MAX_REPORT_BYTES`) fail explicitly with exit code `2` (invalid config) or `3` (limit exceeded) without silent truncation.
+
+## Issue #009
+
+The following enterprise YAML configuration behaviors are covered by unit and integration tests:
+
+- Versioned `version: 1` Pydantic schema rejects duplicate YAML keys, YAML aliases/anchors, custom/unsafe tags, multi-document streams, unknown fields, strict type mismatches, oversized/deeply-nested files, executable expressions, and unapproved or inline credentials.
+- Repository `.pr-diff-notifier.yml` is loaded strictly from the trusted base branch blob (`base_sha`), ignoring PR-head edits and rejecting symlinks.
+- Operator-trusted YAML (`--config` outside the repository) cannot have its privacy settings, destinations, or security limit ceilings weakened by repository configs.
+- Deterministic precedence (`CLI > Env > Operator YAML > Repo-base YAML > Built-in defaults`) and missing-config fallback preserve full Azure DevOps and `pr_diff_tracker.py` legacy compatibility.
+- CLI `init` and `validate` run without Git/SMTP environment variables and never print resolved secret values.

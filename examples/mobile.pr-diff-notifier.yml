@@ -1,0 +1,84 @@
+# Mobile (Android & iOS) team configuration example
+# Monitors Gradle/Kotlin build-logic, ProGuard/R8 rules, manifests, and iOS entitlements/pods.
+version: 1
+
+monitoring:
+  extensions:
+    - toml
+    - kts
+    - gradle
+    - pro
+  include:
+    - "build-logic/**"
+    - "**/AndroidManifest.xml"
+    - "ios/**/Info.plist"
+    - "ios/Podfile*"
+  exclude:
+    - "**/build/**"
+    - "**/.gradle/**"
+    - "ios/Pods/**"
+
+rules:
+  - id: android-build-and-proguard
+    name: Android build scripts, version catalogs, and R8/ProGuard rules
+    severity: high
+    actions:
+      - notify
+    paths:
+      extensions:
+        - toml
+        - kts
+        - gradle
+        - pro
+      include:
+        - "build-logic/**"
+      exclude:
+        - "**/build/**"
+    destinations:
+      - mobile-platform-email
+  - id: app-permissions-and-manifests
+    name: AndroidManifest and iOS Info.plist permission changes
+    severity: critical
+    actions:
+      - notify
+      - warn
+    paths:
+      include:
+        - "**/AndroidManifest.xml"
+        - "ios/**/Info.plist"
+        - "ios/Podfile*"
+    destinations:
+      - mobile-platform-email
+
+notifications:
+  destinations:
+    - id: mobile-platform-email
+      type: email
+      smtp_server: smtp.example.com
+      smtp_port: 587
+      from_address: mobile-ci@example.com
+      to:
+        - mobile-platform@example.com
+      cc:
+        - release-engineering@example.com
+      username_ref: env:SMTP_USERNAME
+      password_ref: env:SMTP_PASSWORD
+
+privacy:
+  report_mode: summary
+  redact_secrets: true
+  include_authors: false
+  include_commit_messages: false
+
+git:
+  base_branch: development
+  copy_detection: harder
+  rename_threshold: 50
+  copy_threshold: 50
+
+limits:
+  max_git_output_bytes: 10485760
+  max_changed_files: 500
+  max_diff_bytes: 2097152
+  max_diff_lines: 5000
+  max_report_bytes: 524288

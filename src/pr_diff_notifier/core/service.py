@@ -252,6 +252,7 @@ def scan_pull_request(
                 scan_config.extensions,
                 client=git_client,
                 copy_detection=scan_config.copy_detection,
+                path_rules=scan_config.path_rules,
             )
         )
         if len(changed_files) > scan_config.limits.max_changed_files:

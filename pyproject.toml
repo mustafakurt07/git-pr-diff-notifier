@@ -30,6 +30,8 @@ classifiers = [
 ]
 dependencies = [
     "typer>=0.12,<1.0",
+    "pydantic>=2.5,<3.0",
+    "PyYAML>=6.0,<7.0",
 ]
 
 [project.optional-dependencies]
@@ -56,6 +58,7 @@ packages = ["src/pr_diff_notifier"]
 include = [
     "/src",
     "/tests",
+    "/examples",
     "/pr_diff_tracker.py",
     "/README.md",
     "/ARCHITECTURE.md",

@@ -106,6 +106,7 @@ def discover_changed_files(
     *,
     client: GitClient | None = None,
     copy_detection: CopyDetectionConfig | None = None,
+    path_rules: object | None = None,
 ) -> list[ChangedFileEntry]:
     git_client = client if client is not None else context.client()
     copy_cfg = copy_detection if copy_detection is not None else CopyDetectionConfig()
@@ -116,6 +117,8 @@ def discover_changed_files(
         copy_threshold=copy_cfg.copy_threshold,
         copy_detection=copy_cfg.mode,
     )
+    if path_rules is not None:
+        return [entry for entry in entries if path_rules.matches_entry(entry)]
     return [entry for entry in entries if matches_monitoring_rules(entry, extensions)]
 
 

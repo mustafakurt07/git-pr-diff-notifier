@@ -416,6 +416,44 @@ class GitClient:
             return []
         return stdout.splitlines()
 
+    def read_blob_text(
+        self,
+        commit_sha: str,
+        path: str,
+        *,
+        max_bytes: int | None = None,
+    ) -> str | None:
+        sha = self._require_sha(commit_sha)
+        safe_path = validate_pathspec(path)
+        if safe_path.startswith("/") or "\n" in safe_path or "\r" in safe_path:
+            raise GitClientError("Invalid file path")
+
+        ls_stdout = self._stdout(["ls-tree", "-z", sha, "--", safe_path])
+        if not ls_stdout:
+            return None
+
+        records = [item for item in ls_stdout.split("\0") if item]
+        if len(records) != 1 or "\t" not in records[0]:
+            raise GitClientError("Invalid git tree entry")
+        header, entry_path = records[0].split("\t", 1)
+        if entry_path != safe_path:
+            return None
+
+        header_parts = header.split(" ")
+        if len(header_parts) != 3:
+            raise GitClientError("Invalid git tree entry")
+        mode, obj_type, object_sha = header_parts
+        if obj_type != "blob" or mode not in ("100644", "100755"):
+            raise GitClientError("Configuration path in Git commit must be a regular file.")
+
+        blob_sha = self._require_sha(object_sha)
+        _, content = self._run(
+            ["cat-file", "blob", blob_sha],
+            decode_errors="strict",
+            max_output_bytes=max_bytes,
+        )
+        return content
+
     def _revision_range(self, base_sha: str, target_sha: str) -> str:
         base = self._require_sha(base_sha)
         target = self._require_sha(target_sha)

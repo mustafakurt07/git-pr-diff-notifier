@@ -102,3 +102,15 @@ Author attribution in `core/attribution.py` now uses immutable `ScanContext` com
 - Missing line/author attribution gracefully returns `"Unknown"`, while Git timeouts, output limit violations, and blame command errors propagate as typed `AnalysisError` / `AnalysisLimitError` (exit 3) without being masked.
 - Copy detection mode (`PR_COPY_DETECTION`: `harder` default, `modified`, `off`) and similarity thresholds (`PR_RENAME_THRESHOLD`, `PR_COPY_THRESHOLD`) are configurable via environment variables and CLI options while preserving `-M50% -C50% --find-copies-harder` defaults.
 - Configurable safety limits (`GIT_MAX_OUTPUT_BYTES`, `PR_MAX_CHANGED_FILES`, `PR_MAX_DIFF_BYTES`, `PR_MAX_DIFF_LINES`, `PR_MAX_REPORT_BYTES`) enforce bounded streaming reads in `GitClient._run()` and fail explicitly with exit code 3 instead of silently truncating security-relevant results.
+
+## Issue #009: enterprise YAML configuration engine
+
+Versioned (`version: 1`) YAML configuration is implemented across `core/yaml_schema.py` and `core/config_loader.py` with strict Pydantic v2 models (`extra="forbid"`, strict scalar types) and a hardened YAML loader:
+
+- `_HardenedYamlLoader` uses YAML 1.2 boolean rules (preventing unquoted `off`/`on`/`yes`/`no` from becoming booleans), blocks YAML aliases/anchors (preventing alias bombs), rejects custom/unsafe YAML tags, rejects duplicate mapping keys and non-string keys, and enforces file size (`128 KiB`), nesting depth (`12`), and node count (`2000`) caps.
+- Executable/template markers (`$(`, `${`, backticks, `{{`, `<%`) and path traversal (`..`, leading `/`, `\`) are rejected by field validators.
+- Credential references must use `env:<VAR_NAME>` from `APPROVED_CREDENTIAL_ENV_VARS` and resolve to opaque `SecretValue` objects whose `str()`/`repr()` always render `[REDACTED]`.
+- Repository-controlled `.pr-diff-notifier.yml` is loaded exclusively from the trusted `base_sha` via `GitClient.read_blob_text()` (`ls-tree -z` + `cat-file blob`, rejecting symlinks), never from the untrusted PR `head_sha` or working tree.
+- Security boundary enforcement (`merge_trusted_and_repository_config` and `resolve_scan_configuration`) prevents repository/PR configs from weakening operator privacy settings, overriding notification destinations, or raising limits above trusted ceilings.
+- Deterministic precedence: `CLI flags > Trusted CI Env > Operator YAML (--config outside repo) > Repository-base YAML > Built-in privacy-first defaults`.
+- CLI adds `init`, `validate`, and `scan --config`. Full policy rule evaluation (`severity`/`actions`, `EXIT_POLICY_VIOLATION`) and new notification backends remain scoped to Issue #010+.

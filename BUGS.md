@@ -32,7 +32,7 @@ This list records current behavior found while adding regression tests and track
 17. Resolved in Issue #002: Git commands now run through `GitClient` with argument lists, literal pathspecs, validated refs, and no `shell=True`.
 18. Resolved in Issue #002: blame output is parsed in Python instead of piping through `grep` (upgraded to commit-pinned batch porcelain parsing in Issue #008).
 
-## Remaining risks after Issue #008
+## Remaining risks after Issue #009
 
 19. Resolved in Issue #003: two-dot and three-dot ranges are no longer mixed. Scans use `merge_base..head`.
 20. SMTP authentication (`login()`) is still open for a dedicated notification/security follow-up.
@@ -41,10 +41,11 @@ This list records current behavior found while adding regression tests and track
 23. Resolved in Issue #005: `get_changed_files()`, `get_changed_lines()`, and `get_commit_messages()` raise `AnalysisError` instead of mapping Git failures to empty or sentinel results.
 24. Resolved in Issue #007: deleted files, pure renames/copies, mode changes, binary files, and zero-hunk changes are all detected and reported.
 25. Secret redaction covers common password, token, key, and private-key patterns. Unusual secret formats can still appear in detailed reports.
-26. Summary reporting is the default. Detailed source, author, and commit-message output requires `PR_REPORT_DETAIL` or `--detail`.
-27. Exit code 1 is reserved for a future policy-violation result and is unused.
+26. Summary reporting is the default. Detailed source, author, and commit-message output requires explicit opt-in via `--detail`, `PR_REPORT_DETAIL`, or operator-trusted `--config`.
+27. Exit code 1 (`EXIT_POLICY_VIOLATION`) is reserved for Issue #010 policy evaluation and is not yet triggered by YAML rule actions.
 28. Resolved in Issue #006: import-time SMTP/repository configuration and global `os.chdir()` were removed.
 29. `render_subject()` currently HTML-escapes the plain-text email Subject header (`&` becomes `&amp;`); changing this should be coordinated with existing subject regression tests in a dedicated follow-up.
 30. Legacy `pr_diff_tracker.py` compatibility helper `get_author(file_path, line_number)` still queries the working tree when called directly without a `ScanContext`, while all scan workflows (`scan_pull_request`, `analyze_changed_file`, CLI `scan`, and `pr_diff_tracker.main`) use commit-pinned batch blame exclusively.
 31. Resolved in Issue #008: copy detection mode (`PR_COPY_DETECTION=harder|modified|off`) and thresholds (`PR_RENAME_THRESHOLD`, `PR_COPY_THRESHOLD`) are now configurable while keeping `-M50% -C50% --find-copies-harder` as the documented default.
 32. In detailed mode on very large individual files, whole-file `git blame --porcelain` may exceed `GIT_MAX_OUTPUT_BYTES` (failing explicitly with exit code 3 rather than truncating); hunk-scoped batch blame could further reduce output size for massive files in a future optimization.
+33. YAML `rules` (`severity`, `actions`, per-rule `destinations`) and non-SMTP `notifications.destinations` types (`webhook`, `slack`, `teams`) are schema-validated in Issue #009; policy evaluation and multi-channel delivery remain intentionally deferred to Issue #010+.

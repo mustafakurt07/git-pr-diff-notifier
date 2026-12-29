@@ -40,10 +40,25 @@ pr-diff-notifier --help
 
 ## CLI Usage
 
-Run a pull request scan using Azure DevOps environment variables:
+Generate a starter configuration file (does not require Git or SMTP configuration):
+
+```bash
+pr-diff-notifier init
+pr-diff-notifier init --template banking --output .pr-diff-notifier.yml --force
+```
+
+Validate a YAML configuration file (never prints credential values):
+
+```bash
+pr-diff-notifier validate
+pr-diff-notifier validate --config examples/mobile.pr-diff-notifier.yml
+```
+
+Run a pull request scan using Azure DevOps environment variables (auto-discovers `.pr-diff-notifier.yml` from the trusted base branch when present):
 
 ```bash
 pr-diff-notifier scan
+pr-diff-notifier scan --config /etc/pr-diff-notifier/policy.yml
 ```
 
 Override extensions or scan parameters explicitly:
@@ -57,6 +72,7 @@ Available `scan` options:
 
 | Option | Description |
 | --- | --- |
+| `-c`, `--config PATH` | Optional YAML configuration path (trusted operator file outside repo, or repo-relative path resolved strictly from the trusted base commit). |
 | `-e`, `--extensions TEXT` | Comma-separated file suffixes to scan (default: `toml,kts,gradle,pro`). |
 | `--repo-path TEXT` | Local repository path (defaults to `BUILD_REPOSITORY_LOCALPATH`). |
 | `--base-branch TEXT` | Target base branch (defaults to `SYSTEM_PULLREQUEST_TARGETBRANCH` or `development`). |
@@ -72,6 +88,32 @@ You can also invoke the package via module execution:
 ```bash
 python -m pr_diff_notifier scan --help
 ```
+
+## Enterprise YAML Configuration (`.pr-diff-notifier.yml`)
+
+`pr-diff-notifier` supports a versioned (`version: 1`) YAML configuration schema validated with Pydantic and a hardened YAML 1.2 loader:
+
+- **Strict parsing:** Rejects duplicate YAML keys, YAML anchors/aliases, custom/unsafe YAML tags, unknown fields, invalid types, unsupported schema versions, files larger than 128 KiB, and nesting deeper than 12 levels.
+- **No inline secrets or executable expressions:** Credential fields (`username_ref`, `password_ref`, `endpoint_ref`, `secret_ref`) accept only approved `env:<VAR_NAME>` references and never print resolved values.
+- **Glob semantics (`include` / `exclude`):** POSIX repo-relative globs (`*` single segment, `?` single character, `**` zero or more directory segments). `exclude` always overrides `include`. For renamed and copied files, both `old_path` and `new_path` are evaluated.
+- **Trusted-base security model:** Repository-controlled `.pr-diff-notifier.yml` is always loaded as a regular blob from the trusted base branch commit (`base_sha`), never from the untrusted PR head commit or working tree (symlinks are rejected). Pull requests and repository configs cannot weaken operator-trusted privacy settings, override notification destinations, or raise security limits above trusted ceilings.
+
+### Deterministic Configuration Precedence (Highest → Lowest)
+
+1. Explicit CLI flags (`--extensions`, `--detail/--summary`, `--copy-detection`, etc.)
+2. Trusted CI / operator environment variables (`BUILD_*`, `SYSTEM_PULLREQUEST_*`, `SMTP_*`, `PR_*`, `GIT_*`)
+3. Explicit operator-trusted YAML file (`--config <path-outside-repo>`)
+4. Repository-controlled `.pr-diff-notifier.yml` loaded from the trusted base commit (`base_sha`)
+5. Built-in privacy-first defaults (`summary` mode, `toml,kts,gradle,pro` + `build-logic`, `-M50% -C50% --find-copies-harder`)
+
+### Team Examples
+
+Ready-to-validate examples are provided under `examples/`:
+
+- [examples/banking.pr-diff-notifier.yml](examples/banking.pr-diff-notifier.yml)
+- [examples/mobile.pr-diff-notifier.yml](examples/mobile.pr-diff-notifier.yml)
+- [examples/backend.pr-diff-notifier.yml](examples/backend.pr-diff-notifier.yml)
+- [examples/devops.pr-diff-notifier.yml](examples/devops.pr-diff-notifier.yml)
 
 ## Configuration
 

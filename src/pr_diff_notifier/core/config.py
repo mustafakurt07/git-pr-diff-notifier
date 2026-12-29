@@ -214,6 +214,7 @@ class ScanConfig:
     detail_enabled: bool = False
     copy_detection: CopyDetectionConfig = field(default_factory=CopyDetectionConfig)
     limits: ScanLimits = field(default_factory=ScanLimits)
+    path_rules: object | None = None
 
 
 @dataclass(frozen=True)

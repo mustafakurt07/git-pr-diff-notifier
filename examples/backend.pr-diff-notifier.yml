@@ -1,0 +1,77 @@
+# Backend services team configuration example
+# Monitors API contracts, database migrations, authentication code, and dependency manifests.
+version: 1
+
+monitoring:
+  include:
+    - "migrations/**"
+    - "openapi/**"
+    - "proto/**"
+    - "src/**/auth/**"
+    - "pyproject.toml"
+    - "package.json"
+    - "go.mod"
+  exclude:
+    - "**/__snapshots__/**"
+    - "**/generated/**"
+    - "**/vendor/**"
+
+rules:
+  - id: api-contracts-and-schemas
+    name: OpenAPI, Protobuf, and database schema changes
+    severity: high
+    actions:
+      - notify
+    paths:
+      include:
+        - "migrations/**"
+        - "openapi/**"
+        - "proto/**"
+      exclude:
+        - "**/generated/**"
+    destinations:
+      - backend-arch-email
+  - id: auth-and-dependencies
+    name: Authentication middleware and runtime dependency manifests
+    severity: critical
+    actions:
+      - notify
+    paths:
+      include:
+        - "src/**/auth/**"
+        - "pyproject.toml"
+        - "package.json"
+        - "go.mod"
+    destinations:
+      - backend-arch-email
+
+notifications:
+  destinations:
+    - id: backend-arch-email
+      type: email
+      smtp_server: smtp.example.com
+      smtp_port: 587
+      from_address: backend-ci@example.com
+      to:
+        - backend-leads@example.com
+      username_ref: env:SMTP_USERNAME
+      password_ref: env:SMTP_PASSWORD
+
+privacy:
+  report_mode: summary
+  redact_secrets: true
+  include_authors: false
+  include_commit_messages: false
+
+git:
+  base_branch: main
+  copy_detection: modified
+  rename_threshold: 50
+  copy_threshold: 50
+
+limits:
+  max_git_output_bytes: 10485760
+  max_changed_files: 400
+  max_diff_bytes: 2097152
+  max_diff_lines: 4000
+  max_report_bytes: 524288

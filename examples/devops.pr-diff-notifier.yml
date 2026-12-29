@@ -1,0 +1,82 @@
+# DevOps / Platform Engineering team configuration example
+# Monitors Terraform, Helm, Kubernetes, Dockerfiles, and CI/CD pipelines.
+version: 1
+
+monitoring:
+  include:
+    - "terraform/**"
+    - "infra/**"
+    - "helm/**"
+    - "k8s/**"
+    - ".github/workflows/**"
+    - "azure-pipelines*.yml"
+    - "**/Dockerfile*"
+  exclude:
+    - "**/.terraform/**"
+    - "**/docs/**"
+
+rules:
+  - id: infrastructure-as-code
+    name: Terraform, Helm, and Kubernetes production manifests
+    severity: critical
+    actions:
+      - notify
+      - audit
+    paths:
+      include:
+        - "terraform/**"
+        - "infra/**"
+        - "helm/**"
+        - "k8s/**"
+      extensions:
+        - tf
+        - tfvars
+      exclude:
+        - "**/.terraform/**"
+    destinations:
+      - sre-platform-email
+  - id: ci-cd-pipelines-and-containers
+    name: CI/CD workflows and container build definitions
+    severity: high
+    actions:
+      - notify
+    paths:
+      include:
+        - ".github/workflows/**"
+        - "azure-pipelines*.yml"
+        - "**/Dockerfile*"
+    destinations:
+      - sre-platform-email
+
+notifications:
+  destinations:
+    - id: sre-platform-email
+      type: email
+      smtp_server: smtp.example.com
+      smtp_port: 587
+      from_address: sre-bot@example.com
+      to:
+        - sre-platform@example.com
+      cc:
+        - secops@example.com
+      username_ref: env:SMTP_USERNAME
+      password_ref: env:SMTP_PASSWORD
+
+privacy:
+  report_mode: summary
+  redact_secrets: true
+  include_authors: false
+  include_commit_messages: false
+
+git:
+  base_branch: main
+  copy_detection: modified
+  rename_threshold: 60
+  copy_threshold: 60
+
+limits:
+  max_git_output_bytes: 10485760
+  max_changed_files: 300
+  max_diff_bytes: 2097152
+  max_diff_lines: 3000
+  max_report_bytes: 524288
