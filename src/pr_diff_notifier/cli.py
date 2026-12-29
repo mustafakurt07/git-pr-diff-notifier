@@ -208,6 +208,13 @@ def scan_command(
             help="Copy similarity percentage 0-100 (defaults to PR_COPY_THRESHOLD or 50).",
         ),
     ] = None,
+    dry_run: Annotated[
+        bool,
+        typer.Option(
+            "--dry-run",
+            help="Evaluate policies and render report without delivering notifications.",
+        ),
+    ] = False,
 ) -> None:
     """Scan pull request changes and send a privacy-first email notification."""
     try:
@@ -222,6 +229,7 @@ def scan_command(
             copy_detection=copy_detection,
             rename_threshold=rename_threshold,
             copy_threshold=copy_threshold,
+            dry_run=dry_run,
         )
         run_scan_workflow(
             scan_config,

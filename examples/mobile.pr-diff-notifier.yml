@@ -49,6 +49,18 @@ rules:
         - "ios/Podfile*"
     destinations:
       - mobile-platform-email
+  - id: binary-build-artifacts
+    name: Binary files modified in build-logic
+    severity: medium
+    conditions:
+      binary_only: true
+    actions:
+      - warn
+    paths:
+      include:
+        - "build-logic/**"
+    destinations:
+      - mobile-platform-email
 
 notifications:
   destinations:

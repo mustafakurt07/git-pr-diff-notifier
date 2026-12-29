@@ -33,6 +33,7 @@ from pr_diff_notifier.core.git_client import (
     DEFAULT_COPY_THRESHOLD,
     DEFAULT_RENAME_THRESHOLD,
 )
+from pr_diff_notifier.core.models import FileChangeStatus
 from pr_diff_notifier.security.privacy import REDACTED, normalize_hostname
 
 DEFAULT_CONFIG_FILENAME = ".pr-diff-notifier.yml"
@@ -266,15 +267,64 @@ class PathMatchConfig(_StrictBaseModel):
         return tuple(cleaned)
 
 
+class RuleConditionsConfig(_StrictBaseModel):
+    binary_only: StrictBool | None = None
+    mode_change_only: StrictBool | None = None
+    min_changed_lines: StrictInt | None = Field(default=None, ge=1)
+
+
+_STATUS_LABEL_TO_ENUM = {
+    "a": "A",
+    "added": "A",
+    "m": "M",
+    "modified": "M",
+    "d": "D",
+    "deleted": "D",
+    "r": "R",
+    "renamed": "R",
+    "c": "C",
+    "copied": "C",
+    "t": "T",
+    "type-changed": "T",
+    "type_changed": "T",
+}
+
+
 class RuleConfig(_StrictBaseModel):
     id: StrictStr
     name: StrictStr
     description: StrictStr | None = None
     enabled: StrictBool = True
     paths: PathMatchConfig
+    statuses: tuple[FileChangeStatus, ...] = ()
+    conditions: RuleConditionsConfig | None = None
     severity: RuleSeverity = RuleSeverity.MEDIUM
     actions: tuple[RuleAction, ...] = (RuleAction.NOTIFY,)
     destinations: tuple[StrictStr, ...] = ()
+
+    @field_validator("statuses", mode="before")
+    @classmethod
+    def _normalize_statuses(cls, values: Any) -> Any:
+        if values is None:
+            return ()
+        if not isinstance(values, (list, tuple)):
+            raise ValueError("statuses must be a list of file statuses.")
+        normalized: list[FileChangeStatus] = []
+        seen: set[FileChangeStatus] = set()
+        for item in values:
+            if isinstance(item, FileChangeStatus):
+                status = item
+            elif isinstance(item, str):
+                code = _STATUS_LABEL_TO_ENUM.get(item.strip().lower())
+                if code is None:
+                    raise ValueError(f"Unsupported file status condition: {item!r}")
+                status = FileChangeStatus(code)
+            else:
+                raise ValueError("File status entries must be strings.")
+            if status not in seen:
+                seen.add(status)
+                normalized.append(status)
+        return tuple(normalized)
 
     @field_validator("id")
     @classmethod

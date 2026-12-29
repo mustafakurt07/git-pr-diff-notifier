@@ -123,6 +123,18 @@ class PullRequestMetadata:
 
 
 @dataclass(frozen=True)
+class ReportPolicyFinding:
+    rule_id: str
+    rule_name: str
+    file_path: str
+    severity: str
+    action: str
+    blocking: bool
+    reason: str
+    destinations: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class PullRequestReport:
     title: str
     base_branch: str
@@ -130,6 +142,11 @@ class PullRequestReport:
     files: tuple[FileChange, ...]
     detail_enabled: bool
     commit_message: str | None = None
+    policy_findings: tuple[ReportPolicyFinding, ...] = ()
+    overall_severity: str | None = None
+    blocking_violation: bool = False
+    matched_rule_ids: tuple[str, ...] = ()
+    routed_destinations: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -143,3 +160,5 @@ class ScanOutcome:
     changed_files: tuple[ChangedFileEntry, ...]
     report: PullRequestReport | None
     notification_required: bool
+    policy_result: object | None = None
+    decision: object | None = None

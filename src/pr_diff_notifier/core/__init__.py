@@ -48,6 +48,7 @@ from pr_diff_notifier.core.errors import (
     GitError,
     NotificationError,
     NotifierError,
+    PolicyViolationError,
     RenderingError,
 )
 from pr_diff_notifier.core.git_client import (
@@ -79,6 +80,7 @@ from pr_diff_notifier.core.models import (
     LineChange,
     PullRequestMetadata,
     PullRequestReport,
+    ReportPolicyFinding,
     ScanOutcome,
 )
 from pr_diff_notifier.core.scan_context import (
@@ -119,6 +121,7 @@ from pr_diff_notifier.core.yaml_schema import (
     PrivacyConfig,
     ReportMode,
     RuleAction,
+    RuleConditionsConfig,
     RuleConfig,
     RuleSeverity,
     SecretValue,

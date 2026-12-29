@@ -82,6 +82,7 @@ Available `scan` options:
 | `--copy-detection TEXT` | Copy detection mode: `harder` (default), `modified`, or `off`. |
 | `--rename-threshold INT` | Rename similarity threshold `0..100` (default: `50`). |
 | `--copy-threshold INT` | Copy similarity threshold `0..100` (default: `50`). |
+| `--dry-run` | Evaluate policies and render report without delivering notifications (no SMTP required). |
 
 You can also invoke the package via module execution:
 
@@ -160,15 +161,36 @@ Validated only when relevant changes require an email notification:
 
 > Note: SMTP currently connects with `STARTTLS` without `AUTH` (`login()`). Authenticated SMTP support is tracked as a follow-up issue.
 
-## Exit Codes
+## Policy Evaluation & Exit Codes
 
-| Code | Meaning |
-| --- | --- |
-| `0` | Success (notification sent or no relevant changes found). |
-| `1` | Reserved for future policy violation checks. |
-| `2` | Configuration or CLI usage error (missing/invalid environment variables or repository path). |
-| `3` | Git, diff analysis, rendering, or unexpected internal error. |
-| `4` | Notification delivery failure (SMTP error). |
+When a trusted YAML configuration defines `rules`, `PolicyEngine` deterministically evaluates all enabled rules against discovered `FileChange` records:
+
+- **Severity vs. enforcement:** Risk severity (`critical`, `high`, `medium`, `low`, `info`) is tracked independently from enforcement action (`fail`, `warn`, `notify`, `audit`). Only `fail` triggers a blocking policy violation (exit `1`).
+- **Dual-path & deduplication:** Renamed and copied files are evaluated against both `old_path` and `new_path` without producing duplicate findings for the same rule.
+- **Routing:** Matched findings are grouped by trusted destination ID and deduplicated within each scan.
+- **Dry-run:** `pr-diff-notifier scan --dry-run` runs full Git analysis, policy evaluation, and report rendering/size validation without delivering notifications, while still returning exit `1` for blocking violations.
+
+### Exit-Code Precedence (Combined Failures)
+
+| Priority | Code | Meaning |
+| --- | --- | --- |
+| 1 | `2` | Configuration, schema, or CLI usage error (scan cannot start). |
+| 2 | `3` | Git, diff analysis, size limit, rendering, or unexpected internal error (never treated as a passing policy evaluation). |
+| 3 | `1` | Blocking policy violation (`fail` action). Takes precedence over notification errors so an SMTP failure never hides a policy gate. |
+| 4 | `4` | Notification delivery failure (SMTP error when no blocking policy violation occurred). |
+| 5 | `0` | Success (clean scan or non-blocking findings only). |
+
+## Implemented Capabilities vs. Planned Integrations
+
+- **Implemented today:**
+  - Hardened Git scanning (`merge_base..head`, `A/M/D/R/C/T`, commit-pinned batch blame, strict output/diff/report limits)
+  - Enterprise YAML configuration (`init`, `validate`, `scan --config`, trusted-base resolution, approved `env:` secret refs)
+  - Pure deterministic `PolicyEngine` (`include`/`exclude` globs, `statuses`, `conditions`, severity aggregation, `fail`/`warn`/`notify`/`audit`, routing deduplication, `--dry-run`, exit code `1`)
+  - Privacy-first HTML email reporting with policy findings and SMTP STARTTLS delivery
+  - Azure DevOps CI environment integration and `pr_diff_tracker.py` legacy wrapper
+- **Planned follow-up integrations (not yet implemented):**
+  - Authenticated SMTP (`login()`) and multi-channel delivery transports (Slack, Microsoft Teams, generic webhooks)
+  - Additional CI/SCM providers (GitHub Actions, GitLab CI) and automated reviewer / PR comment APIs
 
 ## Migration from Legacy Script
 
@@ -196,10 +218,11 @@ To migrate to the installed CLI:
 ```text
 src/pr_diff_notifier/
 ├── _version.py          # Single central version source
-├── cli.py               # Typer CLI entry point (--help, --version, scan)
-├── core/                # Config, errors, Git client, scan context, diff analysis, workflow service
+├── cli.py               # Typer CLI entry point (--help, --version, init, validate, scan)
+├── core/                # Config, YAML schema/loader, errors, Git client, scan context, blame, workflow
+├── policies/            # Pure deterministic PolicyEngine, PolicyRule/Finding/Result, ScanDecision
 ├── providers/           # CI provider adapters (Azure DevOps)
-├── reporters/           # Report renderers (HTML email)
+├── reporters/           # Independent report renderers (privacy-first HTML email)
 ├── notifications/       # Delivery backends (SMTP email)
 └── security/            # HTML escaping, secret redaction, URL validation, sanitized logging
 ```

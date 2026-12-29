@@ -51,3 +51,9 @@ class NotificationError(NotifierError):
     exit_code = EXIT_NOTIFICATION
     category = "notification"
     default_message = "Notification delivery failed."
+
+
+class PolicyViolationError(NotifierError):
+    exit_code = EXIT_POLICY_VIOLATION
+    category = "policy"
+    default_message = "Blocking policy violation detected."

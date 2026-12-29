@@ -84,3 +84,14 @@ The following enterprise YAML configuration behaviors are covered by unit and in
 - Operator-trusted YAML (`--config` outside the repository) cannot have its privacy settings, destinations, or security limit ceilings weakened by repository configs.
 - Deterministic precedence (`CLI > Env > Operator YAML > Repo-base YAML > Built-in defaults`) and missing-config fallback preserve full Azure DevOps and `pr_diff_tracker.py` legacy compatibility.
 - CLI `init` and `validate` run without Git/SMTP environment variables and never print resolved secret values.
+
+## Issue #010
+
+The following policy evaluation, enforcement, and reporting behaviors are verified:
+
+- `pr_diff_notifier.policies` is pure and deterministic with zero imports of Git subprocesses, CLI, SMTP, or reporters; `reporters` does not import `policies`.
+- Overlapping rules, `include`/`exclude` globs, file `statuses`, `conditions` (`binary_only`, `mode_change_only`, `min_changed_lines`), dual-path rename/copy deduplication, severity aggregation, and routing deduplication produce identical deterministic results regardless of input order.
+- Blocking (`fail`) policy violations return exit code `1` (`EXIT_POLICY_VIOLATION`), even when SMTP delivery fails (`2 > 3 > 1 > 4 > 0` precedence), and severity remains decoupled from enforcement action.
+- `--dry-run` evaluates policies and validates rendered reports without sending notifications (0 SMTP calls) while still returning exit code `1` on blocking violations.
+- Policy bypass attempts via PR-head edits or repository overrides of operator rules/exclusions are blocked.
+- Repositories without policy configuration retain full backward compatibility (no Policy Evaluation section in HTML reports).

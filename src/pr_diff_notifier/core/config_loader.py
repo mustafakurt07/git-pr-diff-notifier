@@ -50,14 +50,20 @@ class PathMatchRules:
 
     selectors: tuple[PathMatchConfig, ...] = ()
     global_exclude: tuple[str, ...] = ()
+    operator_selectors: tuple[PathMatchConfig, ...] = ()
+    operator_global_exclude: tuple[str, ...] = ()
     preserve_build_logic: bool = True
 
-    def matches_path(self, path: str) -> bool:
-        if any(match_glob_pattern(path, pat) for pat in self.global_exclude):
+    @staticmethod
+    def _matches_selector_group(
+        path: str,
+        selectors: tuple[PathMatchConfig, ...],
+        excludes: tuple[str, ...],
+    ) -> bool:
+        if any(match_glob_pattern(path, pat) for pat in excludes):
             return False
-
         basename = path.rsplit("/", 1)[-1].lower()
-        for selector in self.selectors:
+        for selector in selectors:
             if any(match_glob_pattern(path, pat) for pat in selector.exclude):
                 continue
             if any(match_glob_pattern(path, pat) for pat in selector.include):
@@ -67,8 +73,24 @@ class PathMatchRules:
                 for ext in selector.extensions
             ):
                 return True
+        return False
 
-        if self.preserve_build_logic and "build-logic" in path:
+    def matches_path(self, path: str) -> bool:
+        # Operator-trusted selectors are evaluated against operator exclusions only,
+        # so repository excludes cannot hide files governed by mandatory operator rules.
+        if self.operator_selectors and self._matches_selector_group(
+            path, self.operator_selectors, self.operator_global_exclude
+        ):
+            return True
+
+        if self._matches_selector_group(path, self.selectors, self.global_exclude):
+            return True
+
+        if (
+            self.preserve_build_logic
+            and "build-logic" in path
+            and not any(match_glob_pattern(path, pat) for pat in self.global_exclude)
+        ):
             return True
         return False
 
@@ -84,9 +106,29 @@ class ResolvedYamlSources:
     source_summary: str
 
 
-def build_path_match_rules(config: NotifierYamlConfig) -> PathMatchRules | None:
+def build_path_match_rules(
+    config: NotifierYamlConfig,
+    *,
+    operator_config: NotifierYamlConfig | None = None,
+) -> PathMatchRules | None:
+    operator_rule_ids = (
+        frozenset(rule.id for rule in operator_config.rules)
+        if operator_config is not None
+        else frozenset()
+    )
+    operator_global_exclude = (
+        operator_config.monitoring.exclude
+        if operator_config is not None and operator_config.monitoring is not None
+        else ()
+    )
+
+    operator_selectors: list[PathMatchConfig] = []
     selectors: list[PathMatchConfig] = []
     global_exclude: tuple[str, ...] = ()
+
+    if operator_config is not None and operator_config.monitoring is not None:
+        if operator_config.monitoring.include or operator_config.monitoring.extensions:
+            operator_selectors.append(operator_config.monitoring)
 
     if config.monitoring is not None:
         global_exclude = config.monitoring.exclude
@@ -94,15 +136,21 @@ def build_path_match_rules(config: NotifierYamlConfig) -> PathMatchRules | None:
             selectors.append(config.monitoring)
 
     for rule in config.rules:
-        if rule.enabled:
+        if not rule.enabled:
+            continue
+        if rule.id in operator_rule_ids:
+            operator_selectors.append(rule.paths)
+        else:
             selectors.append(rule.paths)
 
-    if not selectors and not global_exclude:
+    if not selectors and not operator_selectors and not global_exclude:
         return None
 
     return PathMatchRules(
         selectors=tuple(selectors),
         global_exclude=global_exclude,
+        operator_selectors=tuple(operator_selectors),
+        operator_global_exclude=operator_global_exclude,
         preserve_build_logic=True,
     )
 
@@ -164,9 +212,10 @@ def merge_trusted_and_repository_config(
 ) -> NotifierYamlConfig | None:
     """Merge operator-trusted config with trusted-base repository config.
 
-    Security invariant: repository config can tighten limits and declare monitoring/rules,
-    but can NEVER weaken operator privacy settings, override operator notification
-    destinations, or raise limits above operator ceilings.
+    Security invariant: repository config can tighten limits and add non-conflicting
+    rules, but can NEVER disable/override operator rules, weaken operator privacy
+    settings, override operator notification destinations, or raise limits above
+    operator ceilings.
     """
     if operator_config is None:
         return repository_config
@@ -201,17 +250,21 @@ def merge_trusted_and_repository_config(
     known_operator_dests = {
         dest.id for dest in operator_config.notifications.destinations
     }
-    safe_rules = []
+    operator_rule_ids = {rule.id for rule in operator_config.rules}
+    merged_rules = list(operator_config.rules)
     for rule in repository_config.rules:
+        # Operator rules with the same ID can never be weakened or replaced by repo rules.
+        if rule.id in operator_rule_ids:
+            continue
         filtered_dests = tuple(
             dest_id for dest_id in rule.destinations if dest_id in known_operator_dests
         )
-        safe_rules.append(rule.model_copy(update={"destinations": filtered_dests}))
+        merged_rules.append(rule.model_copy(update={"destinations": filtered_dests}))
 
     return NotifierYamlConfig(
         version=operator_config.version,
         monitoring=repository_config.monitoring or operator_config.monitoring,
-        rules=tuple(safe_rules) if safe_rules else operator_config.rules,
+        rules=tuple(merged_rules),
         notifications=operator_config.notifications,
         privacy=operator_config.privacy,
         git=operator_config.git,
@@ -334,6 +387,7 @@ def resolve_scan_configuration(
     max_diff_bytes: int | None = None,
     max_diff_lines: int | None = None,
     max_report_bytes: int | None = None,
+    dry_run: bool = False,
     client: GitClient | None = None,
 ) -> tuple[ScanConfig, PullRequestMetadata, ResolvedYamlSources]:
     """Resolve full scan configuration using deterministic precedence:
@@ -526,7 +580,7 @@ def resolve_scan_configuration(
     if extensions is not None:
         resolved_extensions = parse_extensions(extensions)
     elif effective_yaml is not None:
-        path_rules = build_path_match_rules(effective_yaml)
+        path_rules = build_path_match_rules(effective_yaml, operator_config=operator_yaml)
         resolved_extensions = parse_extensions(DEFAULT_EXTENSION)
     else:
         resolved_extensions = parse_extensions(DEFAULT_EXTENSION)
@@ -557,6 +611,17 @@ def resolve_scan_configuration(
             trusted_hosts,
         )
 
+    operator_rule_ids = (
+        frozenset(rule.id for rule in operator_yaml.rules)
+        if operator_yaml is not None
+        else frozenset()
+    )
+    operator_global_exclude = (
+        operator_yaml.monitoring.exclude
+        if operator_yaml is not None and operator_yaml.monitoring is not None
+        else ()
+    )
+
     scan_config = ScanConfig(
         repository_path=repo_dir,
         commit_hash=resolved_commit,
@@ -567,6 +632,10 @@ def resolve_scan_configuration(
         copy_detection=resolved_copy_cfg,
         limits=resolved_limits,
         path_rules=path_rules,
+        policy_config=effective_yaml,
+        operator_rule_ids=operator_rule_ids,
+        operator_global_exclude=operator_global_exclude,
+        dry_run=dry_run,
     )
     metadata = PullRequestMetadata(
         title=pr_title,

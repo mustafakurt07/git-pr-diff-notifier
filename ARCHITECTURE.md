@@ -114,3 +114,14 @@ Versioned (`version: 1`) YAML configuration is implemented across `core/yaml_sch
 - Security boundary enforcement (`merge_trusted_and_repository_config` and `resolve_scan_configuration`) prevents repository/PR configs from weakening operator privacy settings, overriding notification destinations, or raising limits above trusted ceilings.
 - Deterministic precedence: `CLI flags > Trusted CI Env > Operator YAML (--config outside repo) > Repository-base YAML > Built-in privacy-first defaults`.
 - CLI adds `init`, `validate`, and `scan --config`. Full policy rule evaluation (`severity`/`actions`, `EXIT_POLICY_VIOLATION`) and new notification backends remain scoped to Issue #010+.
+
+## Issue #010: enterprise policy and risk evaluation engine
+
+Policy evaluation is implemented in a dedicated `src/pr_diff_notifier/policies/` package (`models.py` and `engine.py`) with zero dependency on Git subprocesses, CLI, SMTP, or reporters:
+
+- Immutable models (`PolicyRule`, `PolicyFinding`, `DestinationRoute`, `PolicyResult`, `ScanDecision`) reuse the validated YAML schema types (`RuleConfig`, `PathMatchConfig`, `RuleConditionsConfig`, `RuleSeverity`, `RuleAction`, `FileChangeStatus`) without duplicating schema definitions.
+- `PolicyEngine.evaluate()` evaluates all enabled rules deterministically against `FileChange` records (including `include`/`exclude` globs, `statuses`, and `conditions` such as `binary_only`, `mode_change_only`, and `min_changed_lines`), evaluates both `old_path` and `new_path` for renames/copies while deduplicating to one finding per `(rule, file)`, aggregates `overall_severity` independently from enforcement action (`fail` vs `warn`/`notify`/`audit`), and groups/deduplicates findings by trusted destination ID.
+- Security enforcement: `merge_trusted_and_repository_config()` preserves all operator-trusted rules and isolates operator exclusions so repository/PR configs cannot disable operator rules or hide monitored paths via `monitoring.exclude`. Unsupported rule statuses or condition keys raise `ConfigurationError`.
+- Combined-failure exit-code precedence: `EXIT_CONFIGURATION (2) > EXIT_ANALYSIS (3) > EXIT_POLICY_VIOLATION (1) > EXIT_NOTIFICATION (4) > EXIT_SUCCESS (0)`. Failed/incomplete scans never pass policy evaluation, and SMTP outages never mask blocking policy violations.
+- Reporting remains independent from policy evaluation: `core/service.py` translates findings into decoupled `ReportPolicyFinding` records on `PullRequestReport`, and `reporters/html_report.py` renders privacy-safe summaries without importing `policies`.
+- `pr-diff-notifier scan --dry-run` evaluates policies and renders/validates reports without delivering notifications, while still enforcing exit code `1` on blocking violations. External Slack/Teams/Webhook transports and reviewer APIs remain planned follow-ups.

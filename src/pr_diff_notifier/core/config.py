@@ -215,6 +215,10 @@ class ScanConfig:
     copy_detection: CopyDetectionConfig = field(default_factory=CopyDetectionConfig)
     limits: ScanLimits = field(default_factory=ScanLimits)
     path_rules: object | None = None
+    policy_config: object | None = None
+    operator_rule_ids: frozenset[str] = frozenset()
+    operator_global_exclude: tuple[str, ...] = ()
+    dry_run: bool = False
 
 
 @dataclass(frozen=True)

@@ -8,6 +8,7 @@ from pr_diff_notifier.core.models import (
     FileChangeStatus,
     LineChange,
     PullRequestReport,
+    ReportPolicyFinding,
 )
 from pr_diff_notifier.security.privacy import (
     escape_html,
@@ -70,7 +71,12 @@ def _render_html_report(
     for file_change in report.files:
         parts.append(_render_file_change(file_change, report.detail_enabled))
 
-    parts.append("</ul><p>Best regards,<br>Your CI Bot</p></body></html>")
+    parts.append("</ul>")
+
+    if report.policy_findings:
+        parts.append(_render_policy_section(report))
+
+    parts.append("<p>Best regards,<br>Your CI Bot</p></body></html>")
     return "".join(parts)
 
 
@@ -78,6 +84,37 @@ def render_subject(base_branch: str, title: str) -> str:
     safe_branch = escape_html(sanitize_header_value(base_branch))
     safe_title = escape_html(sanitize_header_value(title))
     return f"[PR] {safe_branch} - Changes in {safe_title}"
+
+
+def _render_policy_section(report: PullRequestReport) -> str:
+    severity_label = escape_html(report.overall_severity or "none")
+    enforcement_label = "BLOCKING" if report.blocking_violation else "NON-BLOCKING"
+    rule_ids = escape_html(", ".join(report.matched_rule_ids))
+
+    section = [
+        "<hr>",
+        "<p><b>Policy Evaluation</b></p>",
+        f"<p><b>Overall Severity:</b> {severity_label}</p>",
+        f"<p><b>Enforcement:</b> {enforcement_label}</p>",
+        f"<p><b>Matched Rules:</b> {rule_ids}</p>",
+    ]
+    if report.routed_destinations:
+        destinations = escape_html(", ".join(report.routed_destinations))
+        section.append(f"<p><b>Routed Destinations:</b> {destinations}</p>")
+
+    section.append("<ul>")
+    for finding in report.policy_findings:
+        section.append(_render_policy_finding(finding))
+    section.append("</ul>")
+    return "".join(section)
+
+
+def _render_policy_finding(finding: ReportPolicyFinding) -> str:
+    severity = escape_html(finding.severity.upper())
+    action = escape_html(finding.action.upper())
+    rule_id = escape_html(finding.rule_id)
+    reason = escape_html(finding.reason)
+    return f"<li><b>[{severity} | {action}] {rule_id}</b> — {reason}</li>"
 
 
 def _format_file_path(file_change: FileChange) -> str:

@@ -16,9 +16,10 @@ monitoring:
 rules:
   - id: payment-and-ledger-controls
     name: Payment, ledger, and cryptography changes
-    description: Escalate edits affecting transaction processing, auth, or encryption.
+    description: Block unapproved edits affecting transaction processing, auth, or encryption.
     severity: critical
     actions:
+      - fail
       - notify
       - audit
     paths:
@@ -33,8 +34,13 @@ rules:
   - id: schema-migrations
     name: Production database migration changes
     severity: high
+    statuses:
+      - added
+      - modified
+      - deleted
     actions:
       - notify
+      - warn
     paths:
       include:
         - "db/migrations/**/*.sql"

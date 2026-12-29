@@ -26,6 +26,7 @@ def load_azure_devops_scan(
     max_diff_bytes: int | None = None,
     max_diff_lines: int | None = None,
     max_report_bytes: int | None = None,
+    dry_run: bool = False,
 ) -> tuple[ScanConfig, PullRequestMetadata]:
     scan_config, metadata, _ = resolve_scan_configuration(
         env=env,
@@ -44,5 +45,6 @@ def load_azure_devops_scan(
         max_diff_bytes=max_diff_bytes,
         max_diff_lines=max_diff_lines,
         max_report_bytes=max_report_bytes,
+        dry_run=dry_run,
     )
     return scan_config, metadata

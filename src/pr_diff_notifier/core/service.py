@@ -16,6 +16,7 @@ from pr_diff_notifier.core.errors import (
     AnalysisError,
     AnalysisLimitError,
     NotificationError,
+    PolicyViolationError,
     RenderingError,
 )
 from pr_diff_notifier.core.git_client import (
@@ -41,7 +42,9 @@ from pr_diff_notifier.core.scan_context import (
     discover_changed_files,
     scan_commit_messages,
 )
-from pr_diff_notifier.security.sanitized_log import log_info
+from pr_diff_notifier.policies.engine import PolicyEngine, to_report_findings
+from pr_diff_notifier.policies.models import PolicyResult, ScanDecision
+from pr_diff_notifier.security.sanitized_log import log_error, log_info
 
 BodyRenderer = Callable[[PullRequestReport, Iterable[str]], str]
 SubjectRenderer = Callable[[str, str], str]
@@ -222,6 +225,21 @@ def collect_file_changes(
     return tuple(file_changes)
 
 
+def _build_policy_engine(
+    scan_config: ScanConfig,
+    policy_engine: PolicyEngine | None,
+) -> PolicyEngine | None:
+    if policy_engine is not None:
+        return policy_engine
+    if scan_config.policy_config is not None:
+        return PolicyEngine.from_yaml_config(
+            scan_config.policy_config,
+            operator_rule_ids=scan_config.operator_rule_ids,
+            operator_global_exclude=scan_config.operator_global_exclude,
+        )
+    return None
+
+
 def scan_pull_request(
     scan_config: ScanConfig,
     metadata: PullRequestMetadata,
@@ -229,7 +247,9 @@ def scan_pull_request(
     client: GitClient | None = None,
     author_lookup: AuthorLookup | None = None,
     blame_cache: BlameCache | None = None,
+    policy_engine: PolicyEngine | None = None,
 ) -> ScanOutcome:
+    engine = _build_policy_engine(scan_config, policy_engine)
     git_client = (
         client
         if client is not None
@@ -260,10 +280,22 @@ def scan_pull_request(
                 "Unable to scan: changed file count exceeded configured limit."
             )
         if not changed_files:
+            policy_result = engine.evaluate(()) if engine is not None else None
+            decision = (
+                PolicyEngine.decide(
+                    policy_result,
+                    has_monitored_changes=False,
+                    dry_run=scan_config.dry_run,
+                )
+                if policy_result is not None
+                else None
+            )
             return ScanOutcome(
                 changed_files=(),
                 report=None,
                 notification_required=False,
+                policy_result=policy_result,
+                decision=decision,
             )
 
         commit_message: str | None = None
@@ -288,19 +320,70 @@ def scan_pull_request(
     except GitClientError as error:
         raise AnalysisError(scan_failure_message(error)) from error
 
-    report = PullRequestReport(
-        title=metadata.title,
-        base_branch=metadata.base_branch,
-        pr_url=metadata.pr_url,
-        files=file_changes,
-        detail_enabled=scan_config.detail_enabled,
-        commit_message=commit_message,
-    )
+    policy_result: PolicyResult | None = None
+    decision: ScanDecision | None = None
+    if engine is not None:
+        policy_result = engine.evaluate(file_changes)
+        decision = PolicyEngine.decide(
+            policy_result,
+            has_monitored_changes=bool(file_changes),
+            dry_run=scan_config.dry_run,
+        )
+        report = PullRequestReport(
+            title=metadata.title,
+            base_branch=metadata.base_branch,
+            pr_url=metadata.pr_url,
+            files=file_changes,
+            detail_enabled=scan_config.detail_enabled,
+            commit_message=commit_message,
+            policy_findings=to_report_findings(policy_result),
+            overall_severity=(
+                policy_result.overall_severity.value
+                if policy_result.overall_severity is not None
+                else None
+            ),
+            blocking_violation=policy_result.blocking,
+            matched_rule_ids=policy_result.matched_rule_ids,
+            routed_destinations=decision.routed_destinations,
+        )
+        notification_required = decision.should_notify
+    else:
+        report = PullRequestReport(
+            title=metadata.title,
+            base_branch=metadata.base_branch,
+            pr_url=metadata.pr_url,
+            files=file_changes,
+            detail_enabled=scan_config.detail_enabled,
+            commit_message=commit_message,
+        )
+        notification_required = bool(file_changes) and not scan_config.dry_run
+
     return ScanOutcome(
         changed_files=changed_files,
         report=report,
-        notification_required=bool(file_changes),
+        notification_required=notification_required,
+        policy_result=policy_result,
+        decision=decision,
     )
+
+
+def _log_dry_run_summary(outcome: ScanOutcome) -> None:
+    file_count = len(outcome.report.files) if outcome.report is not None else 0
+    decision = outcome.decision
+    if isinstance(decision, ScanDecision):
+        sev = decision.overall_severity.value if decision.overall_severity else "none"
+        rules = ",".join(decision.matched_rule_ids) if decision.matched_rule_ids else "none"
+        dests = (
+            ",".join(decision.routed_destinations)
+            if decision.routed_destinations
+            else "default"
+        )
+        log_info(
+            f"Dry-run complete: files={file_count}, rules={rules}, "
+            f"severity={sev}, blocking={decision.blocking}, destinations={dests}"
+        )
+    else:
+        log_info(f"Dry-run complete: files={file_count}, blocking=False")
 
 
 def run_scan_workflow(
@@ -313,6 +396,7 @@ def run_scan_workflow(
     client: GitClient | None = None,
     author_lookup: AuthorLookup | None = None,
     blame_cache: BlameCache | None = None,
+    policy_engine: PolicyEngine | None = None,
 ) -> DeliveryResult | None:
     outcome = scan_pull_request(
         scan_config,
@@ -320,9 +404,15 @@ def run_scan_workflow(
         client=client,
         author_lookup=author_lookup,
         blame_cache=blame_cache,
+        policy_engine=policy_engine,
     )
+    decision = outcome.decision if isinstance(outcome.decision, ScanDecision) else None
+
     if not outcome.changed_files or outcome.report is None:
-        log_info("No relevant file changes found.")
+        if scan_config.dry_run:
+            _log_dry_run_summary(outcome)
+        else:
+            log_info("No relevant file changes found.")
         return None
 
     try:
@@ -335,11 +425,35 @@ def run_scan_workflow(
     except Exception as error:
         raise RenderingError("Report rendering failed.") from error
 
+    if scan_config.dry_run:
+        _log_dry_run_summary(outcome)
+        if decision is not None and decision.blocking:
+            raise PolicyViolationError(decision.reason)
+        return None
+
     if not outcome.notification_required:
+        if decision is not None and decision.blocking:
+            raise PolicyViolationError(decision.reason)
         log_info("No changes in specified file types, no email sent.")
         return None
 
-    result = deliver_notification(subject, body)
-    if not result.delivered:
-        raise NotificationError(result.message)
-    return result
+    delivery_result: DeliveryResult | None = None
+    delivery_failed_message: str | None = None
+    try:
+        delivery_result = deliver_notification(subject, body)
+        if not delivery_result.delivered:
+            delivery_failed_message = delivery_result.message
+    except NotificationError as error:
+        delivery_failed_message = error.public_message
+
+    # Exit-code precedence: blocking policy violations (exit 1) must NEVER be
+    # hidden by notification delivery failures (exit 4).
+    if decision is not None and decision.blocking:
+        if delivery_failed_message is not None:
+            log_error("Notification delivery failed while enforcing blocking policy.")
+        raise PolicyViolationError(decision.reason)
+
+    if delivery_failed_message is not None:
+        raise NotificationError(delivery_failed_message)
+
+    return delivery_result
