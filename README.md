@@ -170,17 +170,22 @@ Validated only when relevant changes require an email notification:
 | `EMAIL_USER` | Yes | Sender email address (`From`). |
 | `CONFIG_REVIEW_TEAM` | Conditional | Primary recipient (`To`). Falls back to `TEAM_EMAIL` if unset. |
 | `TEAM_EMAIL` | Conditional | CC recipient (`Cc`), and fallback for `To` when `CONFIG_REVIEW_TEAM` is unset. |
+| `SMTP_TIMEOUT` | No | Bounded SMTP connection timeout in seconds (`0 < timeout <= 300`, default: `30.0`). |
 
-> Note: SMTP currently connects with `STARTTLS` without `AUTH` (`login()`). Authenticated SMTP support is tracked as a follow-up issue.
+> Note: SMTP enforces certificate-verified `STARTTLS` via `ssl.create_default_context()` (`CERT_REQUIRED`, `check_hostname=True`), bounded timeouts, guaranteed connection cleanup, and treats partial recipient refusals as delivery failures (exit code `4`). SMTP `AUTH` (`login()`) and multi-channel transports remain tracked as follow-up issues.
 
 ## Policy Evaluation & Exit Codes
 
 When a trusted YAML configuration defines `rules`, `PolicyEngine` deterministically evaluates all enabled rules against discovered `FileChange` records:
 
+- **Mandatory policies vs. optional monitoring:** Mandatory policy evaluation is decoupled from optional monitoring filters. Passing `--extensions` or defining repository `monitoring.exclude` can filter optional diff monitoring, but never bypasses mandatory operator policy rules.
+- **Worktree root & symlink trust boundary:** Subdirectory scans normalize `--repo-path` to the Git worktree root before classifying `--config` paths (checked both before and after symlink resolution so repo-controlled symlinks or symlinked directories cannot promote to operator configuration) and before loading `.pr-diff-notifier.yml` from the trusted `base_sha`.
+- **Tamper-resistant commit-pinned analysis:** Commit-pinned binary classification inspects Git blob bytes directly (first 8000 bytes for NUL), diff execution isolates Git configuration and overrides dirty working-tree `.gitattributes`, and scans fail closed (exit `3`) if modified text blobs yield untrusted or suppressed diff output.
 - **Severity vs. enforcement:** Risk severity (`critical`, `high`, `medium`, `low`, `info`) is tracked independently from enforcement action (`fail`, `warn`, `notify`, `audit`). Only `fail` triggers a blocking policy violation (exit `1`).
 - **Dual-path & deduplication:** Renamed and copied files are evaluated against both `old_path` and `new_path` without producing duplicate findings for the same rule.
 - **Routing:** Matched findings are grouped by trusted destination ID and deduplicated within each scan.
 - **Dry-run:** `pr-diff-notifier scan --dry-run` runs full Git analysis, policy evaluation, and report rendering/size validation without delivering notifications, while still returning exit `1` for blocking violations.
+- **Cross-platform portability:** Subprocess output and timeout enforcement uses cross-platform bounded threads rather than POSIX-only pipe selectors; `.github/workflows/ci.yml` defines automated Linux, macOS, and Windows CI matrix verification.
 
 ### Exit-Code Precedence (Combined Failures)
 

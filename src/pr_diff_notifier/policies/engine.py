@@ -222,6 +222,27 @@ class PolicyEngine:
     def rules(self) -> tuple[PolicyRule, ...]:
         return self._rules
 
+    def matches_entry_candidate(self, entry: object) -> bool:
+        """Return True if any enabled policy rule could match this ChangedFileEntry.
+
+        Used to keep mandatory policy evaluation completely independent of optional
+        monitoring filters (--extensions) and repository exclusions.
+        """
+        status = getattr(entry, "status", None)
+        candidates = getattr(entry, "candidate_paths", ())
+        for rule in self._rules:
+            if not rule.enabled:
+                continue
+            if rule.statuses and status not in rule.statuses:
+                continue
+            combined_exclude = self._global_exclude + rule.global_exclude
+            if any(
+                _matches_path_config(candidate, rule.paths, combined_exclude)
+                for candidate in candidates
+            ):
+                return True
+        return False
+
     def evaluate(self, file_changes: Iterable[FileChange]) -> PolicyResult:
         enabled_rules = tuple(rule for rule in self._rules if rule.enabled)
         evaluated_rule_ids = tuple(rule.id for rule in enabled_rules)

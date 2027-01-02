@@ -25,14 +25,25 @@ class ScanContext:
         head_ref: str,
         client: GitClient | None = None,
     ) -> ScanContext:
-        repo_path = os.path.abspath(str(repository_path) if repository_path else os.getcwd())
-        git_client = client or GitClient(cwd=repo_path)
-        git_client.ensure_repository()
+        raw_path = os.path.abspath(str(repository_path) if repository_path else os.getcwd())
+        probe_client = client or GitClient(cwd=raw_path)
+        worktree_path = probe_client.worktree_root()
+        if client is not None and os.path.abspath(client.cwd or "") == worktree_path:
+            git_client = client
+        elif client is not None:
+            git_client = GitClient(
+                cwd=worktree_path,
+                timeout=client.timeout,
+                git_bin=client.git_bin,
+                max_output_bytes=client.max_output_bytes,
+            )
+        else:
+            git_client = GitClient(cwd=worktree_path)
         base_sha = git_client.resolve_commit(base_ref)
         head_sha = git_client.resolve_commit(head_ref)
         merge_base_sha = git_client.merge_base(base_sha, head_sha)
         return cls(
-            repository_path=repo_path,
+            repository_path=worktree_path,
             base_sha=base_sha,
             head_sha=head_sha,
             merge_base_sha=merge_base_sha,
@@ -47,9 +58,20 @@ class ScanContext:
         head_commit: str | None = None,
         client: GitClient | None = None,
     ) -> ScanContext:
-        repo_path = os.path.abspath(str(repository_path) if repository_path else os.getcwd())
-        git_client = client or GitClient(cwd=repo_path)
-        git_client.ensure_repository()
+        raw_path = os.path.abspath(str(repository_path) if repository_path else os.getcwd())
+        probe_client = client or GitClient(cwd=raw_path)
+        worktree_path = probe_client.worktree_root()
+        if client is not None and os.path.abspath(client.cwd or "") == worktree_path:
+            git_client = client
+        elif client is not None:
+            git_client = GitClient(
+                cwd=worktree_path,
+                timeout=client.timeout,
+                git_bin=client.git_bin,
+                max_output_bytes=client.max_output_bytes,
+            )
+        else:
+            git_client = GitClient(cwd=worktree_path)
         base_sha = git_client.resolve_branch_tip(base_branch)
         if head_commit:
             head_sha = git_client.resolve_commit(head_commit)
@@ -57,14 +79,23 @@ class ScanContext:
             head_sha = git_client.resolve_branch_tip(current_branch)
         merge_base_sha = git_client.merge_base(base_sha, head_sha)
         return cls(
-            repository_path=repo_path,
+            repository_path=worktree_path,
             base_sha=base_sha,
             head_sha=head_sha,
             merge_base_sha=merge_base_sha,
         )
 
-    def client(self, *, max_output_bytes: int | None = None) -> GitClient:
-        return GitClient(cwd=self.repository_path, max_output_bytes=max_output_bytes)
+    def client(
+        self,
+        *,
+        max_output_bytes: int | None = None,
+        timeout: float | None = None,
+    ) -> GitClient:
+        return GitClient(
+            cwd=self.repository_path,
+            timeout=timeout,
+            max_output_bytes=max_output_bytes,
+        )
 
 
 def normalize_extensions(extensions: Iterable[str]) -> tuple[str, ...]:

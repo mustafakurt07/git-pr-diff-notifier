@@ -42,6 +42,7 @@ from pr_diff_notifier.core.scan_context import (
     ScanContext,
     diff_file_against_scan,
     discover_changed_files,
+    matches_monitoring_rules,
     scan_commit_messages,
 )
 from pr_diff_notifier.policies.engine import PolicyEngine, to_report_findings
@@ -111,6 +112,45 @@ def find_file_entry(
     return None
 
 
+def _inspect_entry_blob_state(
+    context: ScanContext,
+    entry: ChangedFileEntry,
+    git_client: GitClient,
+) -> tuple[bool, bool, bool]:
+    """Return (is_binary, has_mode_change, regular_content_changed) from commit-pinned blobs."""
+    old_meta = (
+        git_client.blob_metadata(context.merge_base_sha, entry.old_path)
+        if entry.old_path is not None
+        else None
+    )
+    new_meta = (
+        git_client.blob_metadata(context.head_sha, entry.new_path)
+        if entry.new_path is not None
+        else None
+    )
+
+    is_binary = bool(
+        (old_meta is not None and old_meta[3]) or (new_meta is not None and new_meta[3])
+    )
+    old_regular = old_meta is not None and old_meta[0] in ("100644", "100755")
+    new_regular = new_meta is not None and new_meta[0] in ("100644", "100755")
+    has_mode_change = bool(old_regular and new_regular and old_meta[0] != new_meta[0])
+    regular_content_changed = False
+    if old_meta is None and new_regular and new_meta[2] > 0:
+        regular_content_changed = True
+    elif new_meta is None and old_regular and old_meta[2] > 0:
+        regular_content_changed = True
+    elif (
+        old_regular
+        and new_regular
+        and old_meta[1] != new_meta[1]
+        and (old_meta[2] > 0 or new_meta[2] > 0)
+    ):
+        regular_content_changed = True
+
+    return is_binary, has_mode_change, regular_content_changed
+
+
 def analyze_changed_file(
     context: ScanContext,
     target: ChangedFileEntry | str,
@@ -135,6 +175,23 @@ def analyze_changed_file(
             return None
     else:
         entry = target
+
+    is_binary, blob_mode_change, regular_content_changed = _inspect_entry_blob_state(
+        context,
+        entry,
+        git_client,
+    )
+    if is_binary:
+        return FileChange(
+            path=entry.path,
+            lines=(),
+            status=entry.status,
+            old_path=entry.old_path,
+            new_path=entry.new_path,
+            similarity=entry.similarity,
+            is_binary=True,
+            has_mode_change=blob_mode_change,
+        )
 
     effective_diff_limit = (
         min(max_diff_bytes, git_client.max_output_bytes)
@@ -163,7 +220,7 @@ def analyze_changed_file(
                 client=git_client,
             )
 
-    return parse_unified_diff(
+    parsed = parse_unified_diff(
         entry.path,
         diff,
         fallback_lookup,
@@ -175,6 +232,28 @@ def analyze_changed_file(
         allow_empty=True,
         max_diff_lines=max_diff_lines,
     )
+    if parsed is None:
+        return None
+
+    # Fail closed if commit-pinned non-binary regular blobs changed but diff output
+    # was suppressed or misclassified as binary (e.g., via untrusted git config/attributes).
+    if parsed.is_binary or (regular_content_changed and not parsed.lines):
+        raise AnalysisError(
+            "Unable to scan: diff output could not be trusted for modified text file."
+        )
+
+    if blob_mode_change and not parsed.has_mode_change:
+        return FileChange(
+            path=parsed.path,
+            lines=parsed.lines,
+            status=parsed.status,
+            old_path=parsed.old_path,
+            new_path=parsed.new_path,
+            similarity=parsed.similarity,
+            is_binary=False,
+            has_mode_change=True,
+        )
+    return parsed
 
 
 def collect_file_changes(
@@ -246,6 +325,34 @@ def _build_policy_engine(
     return None
 
 
+def _select_scan_entries(
+    all_entries: Iterable[ChangedFileEntry],
+    scan_config: ScanConfig,
+    engine: PolicyEngine | None,
+) -> tuple[ChangedFileEntry, ...]:
+    """Select files matching optional monitoring filters OR mandatory policy rules.
+
+    Optional monitoring (--extensions / YAML monitoring) is kept separate from
+    mandatory policy evaluation so --extensions and repository exclusions can
+    never suppress files governed by policy rules.
+    """
+    selected: list[ChangedFileEntry] = []
+    seen: set[tuple[str, str | None, str | None]] = set()
+    for entry in all_entries:
+        matches_monitoring = (
+            scan_config.path_rules.matches_entry(entry)
+            if scan_config.path_rules is not None
+            else matches_monitoring_rules(entry, scan_config.extensions)
+        )
+        matches_policy = engine is not None and engine.matches_entry_candidate(entry)
+        if matches_monitoring or matches_policy:
+            key = (entry.status.value, entry.old_path, entry.new_path)
+            if key not in seen:
+                seen.add(key)
+                selected.append(entry)
+    return tuple(selected)
+
+
 def scan_pull_request(
     scan_config: ScanConfig,
     metadata: PullRequestMetadata,
@@ -261,8 +368,19 @@ def scan_pull_request(
         if client is not None
         else GitClient(
             cwd=scan_config.repository_path,
+            timeout=scan_config.git_timeout_seconds,
             max_output_bytes=scan_config.limits.max_git_output_bytes,
         )
+    )
+    effective_include_authors = (
+        scan_config.include_authors
+        if scan_config.include_authors is not None
+        else scan_config.detail_enabled
+    )
+    effective_include_commits = (
+        scan_config.include_commit_messages
+        if scan_config.include_commit_messages is not None
+        else scan_config.detail_enabled
     )
     try:
         if isinstance(scan_config.scan_context, ScanContext):
@@ -275,15 +393,14 @@ def scan_pull_request(
                 head_commit=scan_config.commit_hash,
                 client=git_client,
             )
-        changed_files = tuple(
-            discover_changed_files(
-                context,
-                scan_config.extensions,
-                client=git_client,
-                copy_detection=scan_config.copy_detection,
-                path_rules=scan_config.path_rules,
-            )
+        all_entries = git_client.diff_name_status(
+            context.merge_base_sha,
+            context.head_sha,
+            rename_threshold=scan_config.copy_detection.rename_threshold,
+            copy_threshold=scan_config.copy_detection.copy_threshold,
+            copy_detection=scan_config.copy_detection.mode,
         )
+        changed_files = _select_scan_entries(all_entries, scan_config, engine)
         if len(changed_files) > scan_config.limits.max_changed_files:
             raise AnalysisLimitError(
                 "Unable to scan: changed file count exceeded configured limit."
@@ -308,14 +425,14 @@ def scan_pull_request(
             )
 
         commit_message: str | None = None
-        if scan_config.detail_enabled:
+        if effective_include_commits:
             messages = scan_commit_messages(context, client=git_client)
             commit_message = messages[0] if messages else "No commit message found"
 
         file_changes = collect_file_changes(
             context,
             changed_files,
-            include_authors=scan_config.detail_enabled,
+            include_authors=effective_include_authors,
             author_lookup=author_lookup,
             blame_cache=blame_cache,
             client=git_client,
@@ -346,6 +463,8 @@ def scan_pull_request(
             files=file_changes,
             detail_enabled=scan_config.detail_enabled,
             commit_message=commit_message,
+            include_authors=effective_include_authors,
+            include_commit_messages=effective_include_commits,
             policy_findings=to_report_findings(policy_result),
             overall_severity=(
                 policy_result.overall_severity.value
@@ -365,6 +484,8 @@ def scan_pull_request(
             files=file_changes,
             detail_enabled=scan_config.detail_enabled,
             commit_message=commit_message,
+            include_authors=effective_include_authors,
+            include_commit_messages=effective_include_commits,
         )
         notification_required = bool(file_changes) and not notifications_suppressed
 

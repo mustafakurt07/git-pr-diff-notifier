@@ -20,6 +20,7 @@ from pr_diff_notifier.core.config import (
 )
 from pr_diff_notifier.core.errors import AnalysisError, ConfigurationError
 from pr_diff_notifier.core.git_client import (
+    DEFAULT_TIMEOUT_SECONDS,
     GitClient,
     GitClientError,
     GitMergeBaseError,
@@ -29,6 +30,7 @@ from pr_diff_notifier.core.git_client import (
     GitRepositoryError,
     GitShallowCloneError,
     GitTimeoutError,
+    read_timeout_seconds,
 )
 from pr_diff_notifier.core.models import (
     ChangedFileEntry,
@@ -179,12 +181,49 @@ def build_path_match_rules(
 
 
 def _is_path_inside_repo(config_path: Path, repo_dir: Path) -> Path | None:
+    """Classify whether config_path originates inside or resolves into repo_dir.
+
+    Checks lexical path components BEFORE symlink resolution so a symlink file or
+    symlinked parent directory inside the repository pointing outside can NEVER be
+    promoted to trusted operator configuration. Also checks post-symlink resolution
+    so an external symlink pointing into the repository cannot promote repository
+    content to operator configuration.
+    """
+    abs_cfg = Path(os.path.abspath(str(config_path)))
+    abs_repo = Path(os.path.abspath(str(repo_dir)))
+    real_repo = Path(os.path.realpath(str(repo_dir)))
+
+    # 1. Direct lexical containment check (no symlink dereferencing).
+    for repo_variant in (abs_repo, real_repo):
+        try:
+            rel = abs_cfg.relative_to(repo_variant)
+            if rel != Path("."):
+                return rel
+        except ValueError:
+            pass
+
+    # 2. Walk lexical parents of abs_cfg: if any parent resolves to real_repo
+    # (handling OS-level parent symlinks like /var -> /private/var while NOT
+    # dereferencing symlinks inside the repo), classify as repository-controlled.
+    for parent in abs_cfg.parents:
+        try:
+            if Path(os.path.realpath(str(parent))) == real_repo:
+                rel = abs_cfg.relative_to(parent)
+                if rel != Path("."):
+                    return rel
+        except OSError:
+            continue
+
+    # 3. Post-symlink containment check: external symlink targeting inside repo.
     try:
-        resolved_cfg = config_path.resolve()
-        resolved_repo = repo_dir.resolve()
-        return resolved_cfg.relative_to(resolved_repo)
-    except ValueError:
-        return None
+        real_cfg = Path(os.path.realpath(str(abs_cfg)))
+        rel = real_cfg.relative_to(real_repo)
+        if rel != Path("."):
+            return rel
+    except (OSError, ValueError):
+        pass
+
+    return None
 
 
 def load_repository_base_config_from_sha(
@@ -379,8 +418,25 @@ def resolve_yaml_sources(
     client: GitClient | None = None,
 ) -> ResolvedYamlSources:
     """Resolve operator and repository-base YAML configs using a base branch name."""
-    repo_root = Path(repository_path)
-    git_client = client if client is not None else GitClient(cwd=repo_root)
+    raw_repo = Path(repository_path)
+    probe_client = client if client is not None else GitClient(cwd=raw_repo)
+    try:
+        worktree_dir = probe_client.worktree_root()
+    except GitClientError:
+        worktree_dir = os.path.abspath(str(raw_repo))
+    repo_root = Path(worktree_dir)
+    if client is not None and os.path.abspath(client.cwd or "") == worktree_dir:
+        git_client = client
+    elif client is not None:
+        git_client = GitClient(
+            cwd=worktree_dir,
+            timeout=client.timeout,
+            git_bin=client.git_bin,
+            max_output_bytes=client.max_output_bytes,
+        )
+    else:
+        git_client = GitClient(cwd=worktree_dir)
+
     operator_cfg: NotifierYamlConfig | None = None
     repo_relative_config: str | None = None
 
@@ -460,7 +516,28 @@ def resolve_provider_scan_configuration(
     5. Built-in privacy-first defaults
     """
     source_env = os.environ if env is None else env
-    repo_dir = validate_repository_path(provider_context.repository_path)
+    raw_repo_dir = validate_repository_path(provider_context.repository_path)
+
+    # Normalize repository path to actual Git worktree root BEFORE classifying --config
+    # or resolving commit refs so subdirectory scans enforce identical trust boundaries.
+    env_timeout_raw = source_env.get("GIT_COMMAND_TIMEOUT")
+    env_timeout = (
+        read_timeout_seconds(env_timeout_raw)
+        if env_timeout_raw is not None and str(env_timeout_raw).strip() != ""
+        else None
+    )
+    probe_client = (
+        client
+        if client is not None
+        else GitClient(
+            cwd=raw_repo_dir,
+            timeout=env_timeout if env_timeout is not None else DEFAULT_TIMEOUT_SECONDS,
+        )
+    )
+    try:
+        repo_dir = probe_client.worktree_root()
+    except GitClientError as error:
+        raise AnalysisError(_format_git_scan_error(error)) from error
     repo_root = Path(repo_dir)
 
     operator_yaml: NotifierYamlConfig | None = None
@@ -486,6 +563,14 @@ def resolve_provider_scan_configuration(
         )
     else:
         resolved_base_ref = "development"
+
+    # Resolve trusted timeout ceiling: env > operator YAML > built-in default.
+    if env_timeout is not None:
+        trusted_timeout = env_timeout
+    elif operator_yaml is not None and operator_yaml.git.command_timeout_seconds is not None:
+        trusted_timeout = float(operator_yaml.git.command_timeout_seconds)
+    else:
+        trusted_timeout = DEFAULT_TIMEOUT_SECONDS
 
     # Compute trusted limits upfront so GitClient uses configured output limit during ref resolution.
     trusted_limits = ScanLimits.from_env(
@@ -557,14 +642,21 @@ def resolve_provider_scan_configuration(
         ),
     )
 
-    git_client = (
-        client
-        if client is not None
-        else GitClient(
+    if client is not None and os.path.abspath(client.cwd or "") == repo_dir:
+        git_client = client
+    elif client is not None:
+        git_client = GitClient(
             cwd=repo_dir,
+            timeout=client.timeout,
+            git_bin=client.git_bin,
+            max_output_bytes=client.max_output_bytes,
+        )
+    else:
+        git_client = GitClient(
+            cwd=repo_dir,
+            timeout=trusted_timeout,
             max_output_bytes=trusted_limits.max_git_output_bytes,
         )
-    )
 
     # Resolve commit references ONCE into immutable SHAs.
     try:
@@ -595,8 +687,15 @@ def resolve_provider_scan_configuration(
         client=git_client,
     )
     effective_yaml = yaml_sources.effective_config
+    repo_yaml = yaml_sources.repository_config
 
-    # Privacy precedence: CLI > env > operator-trusted YAML > privacy-first default (summary)
+    # Repository YAML may only tighten the Git timeout below trusted ceiling, never raise it.
+    resolved_timeout = trusted_timeout
+    if repo_yaml is not None and repo_yaml.git.command_timeout_seconds is not None:
+        resolved_timeout = min(trusted_timeout, float(repo_yaml.git.command_timeout_seconds))
+
+    # Privacy precedence: CLI > env > operator-trusted YAML > privacy-first default (summary).
+    # Repository-controlled YAML can NEVER enable detailed reporting, authors, or commit messages.
     if detail_enabled is not None:
         resolved_detail = detail_enabled
     elif "PR_REPORT_DETAIL" in source_env and str(source_env["PR_REPORT_DETAIL"]).strip() != "":
@@ -605,6 +704,16 @@ def resolve_provider_scan_configuration(
         resolved_detail = operator_yaml.privacy.report_mode is ReportMode.DETAILED
     else:
         resolved_detail = False
+
+    if detail_enabled is False:
+        resolved_include_authors = False
+        resolved_include_commit_messages = False
+    elif operator_yaml is not None:
+        resolved_include_authors = bool(operator_yaml.privacy.include_authors) and resolved_detail
+        resolved_include_commit_messages = bool(operator_yaml.privacy.include_commit_messages)
+    else:
+        resolved_include_authors = resolved_detail
+        resolved_include_commit_messages = resolved_detail
 
     # Copy detection precedence: CLI > env > YAML > built-in default
     yaml_copy_mode = effective_yaml.git.copy_detection.value if effective_yaml else None
@@ -634,7 +743,6 @@ def resolve_provider_scan_configuration(
         ),
     )
 
-    repo_yaml = yaml_sources.repository_config
     if repo_yaml is not None:
         resolved_limits = ScanLimits(
             max_git_output_bytes=min(
@@ -712,6 +820,9 @@ def resolve_provider_scan_configuration(
         source_branch=provider_context.source_branch_label,
         extensions=resolved_extensions,
         detail_enabled=resolved_detail,
+        include_authors=resolved_include_authors,
+        include_commit_messages=resolved_include_commit_messages,
+        git_timeout_seconds=resolved_timeout,
         copy_detection=resolved_copy_cfg,
         limits=resolved_limits,
         path_rules=path_rules,

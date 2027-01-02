@@ -167,7 +167,7 @@ def test_cli_scan_sends_privacy_first_summary_without_mutating_cwd(
 
     assert result.exit_code == EXIT_SUCCESS
     assert os.getcwd() == str(other_dir)
-    smtp_cls.assert_called_once_with("smtp.example.com", 587)
+    smtp_cls.assert_called_once_with("smtp.example.com", 587, timeout=30.0)
     smtp.send_message.assert_called_once()
     body = decode_html_body(smtp.send_message.call_args[0][0])
     assert "config.toml" in body
@@ -267,14 +267,14 @@ def test_runtime_smtp_config_reacts_to_env_changes_without_module_reload(monkeyp
     smtp_one = MagicMock()
     with patch("pr_diff_notifier.notifications.email.smtplib.SMTP", return_value=smtp_one) as cls_one:
         send_email("one", "<p>1</p>")
-    cls_one.assert_called_once_with("first.smtp.example", 2525)
+    cls_one.assert_called_once_with("first.smtp.example", 2525, timeout=30.0)
 
     monkeypatch.setenv("SMTP_SERVER", "second.smtp.example")
     monkeypatch.setenv("SMTP_PORT", "587")
     smtp_two = MagicMock()
     with patch("pr_diff_notifier.notifications.email.smtplib.SMTP", return_value=smtp_two) as cls_two:
         send_email("two", "<p>2</p>")
-    cls_two.assert_called_once_with("second.smtp.example", 587)
+    cls_two.assert_called_once_with("second.smtp.example", 587, timeout=30.0)
 
 
 def test_legacy_script_subprocess_preserves_exit_codes_outside_repo(tmp_path):

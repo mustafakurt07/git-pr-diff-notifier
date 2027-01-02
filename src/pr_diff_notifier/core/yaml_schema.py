@@ -467,6 +467,7 @@ class GitSettingsConfig(_StrictBaseModel):
         default=None,
         gt=0,
         le=600,
+        allow_inf_nan=False,
     )
 
     @field_validator("base_branch")

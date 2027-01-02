@@ -94,7 +94,8 @@ def test_main_sends_html_email_for_matching_file_changes(git_repo, reload_notifi
     exit_code, smtp = _run_main(notifier, ["pr_diff_tracker.py"])
 
     assert exit_code == 0
-    smtp.starttls.assert_called_once_with()
+    smtp.starttls.assert_called_once()
+    assert "context" in smtp.starttls.call_args.kwargs
     smtp.send_message.assert_called_once()
 
     message = smtp.send_message.call_args[0][0]

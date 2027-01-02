@@ -106,3 +106,16 @@ The following platform-independent local Git provider behaviors are verified:
 - Strictly read-only local execution with zero network or mutating Git commands (`fetch`, `pull`, `push`, `ls-remote`, `checkout`, etc.) and untouched dirty working trees.
 - Local scans skip SMTP validation/delivery unless `--notify` is passed (and `--dry-run` overrides `--notify`).
 - Trusted-base `.pr-diff-notifier.yml` loading from resolved `base_sha`, blocking policy violations (exit `1`), precedence/privacy protection, and typed error handling for missing Git (`GitNotFoundError`), invalid repositories (`GitRepositoryError`), missing refs, shallow clones, and unrelated histories, alongside full Azure DevOps and `pr_diff_tracker.py` backward compatibility.
+
+## Issue #011.1
+
+The following security and reliability hardening regressions were reproduced prior to fixing and are now enforced in `tests/test_security_hardening_011_1.py` (with zero skipped security regressions on Linux):
+
+- Subdirectory `--repo-path` scans normalize to the actual Git worktree root and load the same trusted base `.pr-diff-notifier.yml` and mandatory policies as repository-root scans.
+- Mandatory operator policies cannot be bypassed by CLI `--extensions` or repository `monitoring.exclude`, while legacy `--extensions` continues to filter optional monitoring.
+- Dirty working-tree `.gitattributes`, `.git/info/attributes`, and mutable `.git/config` diff drivers cannot misclassify text files as binary or suppress diff hunks; commit-pinned blobs determine binary status deterministically (first 8000 bytes NUL check), and modified text blobs with suppressed diffs fail closed (`AnalysisError`, exit `3`).
+- Repository-controlled file symlinks, symlinked parent directories inside the repository, and external symlinks targeting inside the repository cannot promote config files to trusted operator configuration.
+- Multiline PEM private keys across consecutive diff lines and secrets embedded in titles, subjects, base branches, authors, file paths, policy reasons, and logs are redacted before rendering/output; `include_authors` and `include_commit_messages` are honored independently (skipping `git blame` / `git log` when disabled).
+- `send_email()` expectations updated in `test_email_generation.py`, `test_cli_and_packaging.py`, and `test_notifier_main.py` to require bounded `timeout` (`SMTP_TIMEOUT`, default `30.0`) and `starttls(context=ssl.create_default_context())` with `CERT_REQUIRED` and `check_hostname=True`, plus guaranteed connection cleanup and failure on partial recipient refusals.
+- `GitClient` removes POSIX-only `selectors` (no POSIX-only stdlib modules anywhere in `src/pr_diff_notifier/`), rejects `NaN`/`inf`/non-positive timeouts, wires trusted YAML `git.command_timeout_seconds` (clamping repo overrides to trusted ceilings), strips inherited `GIT_*` environment variables, and terminates child processes on timeout/output-limit breaches.
+- **Cross-platform note:** Automated Linux, macOS, and Windows test execution is configured in `.github/workflows/ci.yml`. Locally on this Linux VM, all tests execute natively with zero skips; native macOS and Windows runner behavior (including Windows symlink permissions if Developer Mode is unavailable) cannot run locally on Linux and must be verified on GitHub Actions runners.

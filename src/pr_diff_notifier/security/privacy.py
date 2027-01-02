@@ -3,12 +3,14 @@ from __future__ import annotations
 import html
 import os
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from urllib.parse import quote, urlparse
 
 REDACTED = "[REDACTED]"
 DETAIL_TRUE_VALUES = frozenset({"1", "true", "yes", "on", "detailed"})
 HOSTNAME_PATTERN = re.compile(r"\A[A-Za-z0-9.-]+\Z")
+PEM_PRIVATE_KEY_BEGIN = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")
+PEM_PRIVATE_KEY_END = re.compile(r"-----END [A-Z0-9 ]*PRIVATE KEY-----")
 SECRET_PATTERNS = (
     re.compile(
         r"(?i)\b(password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|"
@@ -20,6 +22,8 @@ SECRET_PATTERNS = (
         r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
         re.DOTALL,
     ),
+    PEM_PRIVATE_KEY_BEGIN,
+    PEM_PRIVATE_KEY_END,
 )
 
 
@@ -36,6 +40,32 @@ def redact_secrets(value: object) -> str:
     for pattern in SECRET_PATTERNS:
         redacted = pattern.sub(REDACTED, redacted)
     return redacted
+
+
+def redact_multiline_lines(entries: Sequence[tuple[str, str]]) -> list[str]:
+    """Redact secrets across consecutive diff lines, including multiline PEM private keys."""
+    in_private_key: dict[str, bool] = {}
+    redacted_lines: list[str] = []
+
+    for kind, content in entries:
+        text = "" if content is None else str(content)
+        has_begin = bool(PEM_PRIVATE_KEY_BEGIN.search(text))
+        has_end = bool(PEM_PRIVATE_KEY_END.search(text))
+
+        if has_begin and has_end:
+            in_private_key[kind] = False
+            redacted_lines.append(redact_secrets(text))
+        elif has_begin:
+            in_private_key[kind] = True
+            redacted_lines.append(REDACTED)
+        elif in_private_key.get(kind, False):
+            if has_end:
+                in_private_key[kind] = False
+            redacted_lines.append(REDACTED)
+        else:
+            redacted_lines.append(redact_secrets(text))
+
+    return redacted_lines
 
 
 def is_detailed_report(

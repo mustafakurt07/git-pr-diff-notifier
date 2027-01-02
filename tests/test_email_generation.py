@@ -1,3 +1,4 @@
+import ssl
 from unittest.mock import MagicMock, patch
 
 from tests.conftest import decode_html_body
@@ -22,8 +23,12 @@ def test_send_email_builds_html_message_and_uses_smtp(reload_notifier):
     assert result.delivered is True
     assert result.message == "Email sent successfully!"
 
-    smtp_cls.assert_called_once_with("smtp.example.com", 587)
-    smtp.starttls.assert_called_once_with()
+    smtp_cls.assert_called_once_with("smtp.example.com", 587, timeout=30.0)
+    smtp.starttls.assert_called_once()
+    tls_ctx = smtp.starttls.call_args.kwargs["context"]
+    assert isinstance(tls_ctx, ssl.SSLContext)
+    assert tls_ctx.verify_mode == ssl.CERT_REQUIRED
+    assert tls_ctx.check_hostname is True
     smtp.send_message.assert_called_once()
     smtp.quit.assert_called_once_with()
 

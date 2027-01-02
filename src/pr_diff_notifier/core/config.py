@@ -208,6 +208,9 @@ class ScanConfig:
     source_branch: str
     extensions: tuple[str, ...]
     detail_enabled: bool = False
+    include_authors: bool | None = None
+    include_commit_messages: bool | None = None
+    git_timeout_seconds: float | None = None
     copy_detection: CopyDetectionConfig = field(default_factory=CopyDetectionConfig)
     limits: ScanLimits = field(default_factory=ScanLimits)
     path_rules: object | None = None
@@ -219,6 +222,26 @@ class ScanConfig:
     scan_context: object | None = None
 
 
+DEFAULT_SMTP_TIMEOUT_SECONDS = 30.0
+MAX_SMTP_TIMEOUT_SECONDS = 300.0
+
+
+def parse_smtp_timeout(raw_value: object = None) -> float:
+    import math
+
+    if raw_value is None or str(raw_value).strip() == "":
+        return DEFAULT_SMTP_TIMEOUT_SECONDS
+    if isinstance(raw_value, bool):
+        raise ConfigurationError("SMTP_TIMEOUT is invalid.")
+    try:
+        parsed = float(str(raw_value).strip())
+    except (TypeError, ValueError) as exc:
+        raise ConfigurationError("SMTP_TIMEOUT is invalid.") from exc
+    if not math.isfinite(parsed) or parsed <= 0 or parsed > MAX_SMTP_TIMEOUT_SECONDS:
+        raise ConfigurationError("SMTP_TIMEOUT is invalid.")
+    return parsed
+
+
 @dataclass(frozen=True)
 class SmtpConfig:
     server: str
@@ -226,11 +249,13 @@ class SmtpConfig:
     email_user: str
     to_address: str
     cc_address: str | None = None
+    timeout: float = DEFAULT_SMTP_TIMEOUT_SECONDS
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> SmtpConfig:
         source_env = os.environ if env is None else env
         port = validate_notification_environment(env=source_env)
+        timeout = parse_smtp_timeout(source_env.get("SMTP_TIMEOUT"))
         team_email = source_env.get("TEAM_EMAIL")
         to_address = source_env.get("CONFIG_REVIEW_TEAM") or team_email
         if not to_address:
@@ -241,6 +266,7 @@ class SmtpConfig:
             email_user=source_env["EMAIL_USER"],
             to_address=to_address,
             cc_address=team_email,
+            timeout=timeout,
         )
 
 

@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import math
 import os
 import re
-import selectors
+import signal
 import subprocess
+import threading
 import time
 from collections.abc import Iterable, Sequence
 from pathlib import Path
@@ -28,6 +30,7 @@ VALID_COPY_DETECTION_MODES = frozenset(
 
 SHA_PATTERN = re.compile(r"\A[0-9a-f]{40}([0-9a-f]{24})?\Z")
 _READ_CHUNK_BYTES = 65536
+BINARY_SNIFF_BYTES = 8000
 
 
 class GitClientError(GitError):
@@ -62,16 +65,30 @@ class GitShallowCloneError(GitClientError):
     default_message = "Merge base unavailable in shallow clone."
 
 
+def validate_timeout_seconds(value: object) -> float:
+    if isinstance(value, bool):
+        raise GitClientError("Invalid Git timeout")
+    try:
+        timeout = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError) as exc:
+        raise GitClientError("Invalid Git timeout") from exc
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise GitClientError("Invalid Git timeout")
+    return timeout
+
+
 def read_timeout_seconds(raw_value: object = None) -> float:
     if raw_value is None:
         raw_value = os.environ.get("GIT_COMMAND_TIMEOUT")
     if raw_value is None or str(raw_value).strip() == "":
         return DEFAULT_TIMEOUT_SECONDS
+    if isinstance(raw_value, bool):
+        return DEFAULT_TIMEOUT_SECONDS
     try:
         timeout = float(raw_value)
     except (TypeError, ValueError):
         return DEFAULT_TIMEOUT_SECONDS
-    if timeout <= 0:
+    if not math.isfinite(timeout) or timeout <= 0:
         return DEFAULT_TIMEOUT_SECONDS
     return timeout
 
@@ -238,7 +255,11 @@ class GitClient:
         max_output_bytes: int | None = None,
     ) -> None:
         self.cwd = str(cwd) if cwd is not None else None
-        self.timeout = read_timeout_seconds() if timeout is None else float(timeout)
+        self.timeout = (
+            read_timeout_seconds()
+            if timeout is None
+            else validate_timeout_seconds(timeout)
+        )
         self.git_bin = git_bin
         resolved_max = (
             read_max_output_bytes()
@@ -350,9 +371,12 @@ class GitClient:
         copy_detection: str = DEFAULT_COPY_DETECTION,
         find_copies_harder: bool | None = None,
         max_output_bytes: int | None = None,
+        force_text: bool = True,
     ) -> str:
         revision_range = self._revision_range(base_sha, target_sha)
         command = ["diff", "--no-ext-diff", "--no-textconv"]
+        if force_text:
+            command.append("--text")
         if unified is not None:
             command.append(f"--unified={int(unified)}")
 
@@ -424,16 +448,14 @@ class GitClient:
             return []
         return stdout.splitlines()
 
-    def read_blob_text(
+    def inspect_tree_entry(
         self,
         commit_sha: str,
         path: str,
-        *,
-        max_bytes: int | None = None,
-    ) -> str | None:
+    ) -> tuple[str, str, str] | None:
         sha = self._require_sha(commit_sha)
         safe_path = validate_pathspec(path)
-        if safe_path.startswith("/") or "\n" in safe_path or "\r" in safe_path:
+        if safe_path.startswith("/"):
             raise GitClientError("Invalid file path")
 
         ls_stdout = self._stdout(["ls-tree", "-z", sha, "--", safe_path])
@@ -451,10 +473,61 @@ class GitClient:
         if len(header_parts) != 3:
             raise GitClientError("Invalid git tree entry")
         mode, obj_type, object_sha = header_parts
+        return mode, obj_type, self._require_sha(object_sha)
+
+    def blob_metadata(
+        self,
+        commit_sha: str,
+        path: str,
+    ) -> tuple[str, str, int, bool] | None:
+        """Inspect commit-pinned blob mode, SHA, byte size, and deterministic binary flag.
+
+        Binary classification checks only the first BINARY_SNIFF_BYTES (8000 bytes) of the
+        commit-pinned blob for a NUL byte, completely independent of working-tree
+        .gitattributes or mutable Git configuration.
+        """
+        entry = self.inspect_tree_entry(commit_sha, path)
+        if entry is None:
+            return None
+        mode, obj_type, object_sha = entry
+        if obj_type != "blob":
+            return mode, object_sha, 0, False
+
+        size_stdout = self._stdout(["cat-file", "-s", object_sha]).strip()
+        try:
+            size_bytes = int(size_stdout)
+        except ValueError as exc:
+            raise GitClientError("Invalid git blob size") from exc
+        if size_bytes <= 0:
+            return mode, object_sha, 0, False
+
+        _, sample = self._run(
+            ["cat-file", "blob", object_sha],
+            decode_errors="latin-1",
+            max_output_bytes=BINARY_SNIFF_BYTES,
+            stop_at_limit=True,
+        )
+        is_binary = "\x00" in sample
+        return mode, object_sha, size_bytes, is_binary
+
+    def read_blob_text(
+        self,
+        commit_sha: str,
+        path: str,
+        *,
+        max_bytes: int | None = None,
+    ) -> str | None:
+        safe_path = validate_pathspec(path)
+        if safe_path.startswith("/") or "\n" in safe_path or "\r" in safe_path:
+            raise GitClientError("Invalid file path")
+
+        entry = self.inspect_tree_entry(commit_sha, safe_path)
+        if entry is None:
+            return None
+        mode, obj_type, blob_sha = entry
         if obj_type != "blob" or mode not in ("100644", "100755"):
             raise GitClientError("Configuration path in Git commit must be a regular file.")
 
-        blob_sha = self._require_sha(object_sha)
         _, content = self._run(
             ["cat-file", "blob", blob_sha],
             decode_errors="strict",
@@ -471,6 +544,19 @@ class GitClient:
             raise GitRepositoryError("Path is not a valid Git repository.") from exc
         if not git_dir:
             raise GitRepositoryError("Path is not a valid Git repository.")
+
+    def worktree_root(self) -> str:
+        """Resolve the top-level Git worktree root for the current working directory."""
+        self.ensure_repository()
+        try:
+            top_level = self._stdout(["rev-parse", "--show-toplevel"]).strip()
+        except (GitNotFoundError, GitTimeoutError, GitOutputLimitError):
+            raise
+        except GitClientError as exc:
+            raise GitRepositoryError("Path is not inside a Git worktree.") from exc
+        if not top_level:
+            raise GitRepositoryError("Path is not inside a Git worktree.")
+        return os.path.abspath(top_level)
 
     def _revision_range(self, base_sha: str, target_sha: str) -> str:
         base = self._require_sha(base_sha)
@@ -492,12 +578,23 @@ class GitClient:
         allowed_returncodes: tuple[int, ...] = (0,),
         decode_errors: str = "strict",
         max_output_bytes: int | None = None,
+        stop_at_limit: bool = False,
     ) -> tuple[int, str]:
         command = [
             self.git_bin,
             "--no-pager",
             "-c",
             "diff.external=",
+            "-c",
+            f"core.attributesFile={os.devnull}",
+            "-c",
+            "diff.mnemonicPrefix=false",
+            "-c",
+            "diff.noprefix=false",
+            "-c",
+            "diff.algorithm=myers",
+            "-c",
+            "core.autocrlf=false",
             *args,
         ]
         byte_limit = self.max_output_bytes if max_output_bytes is None else int(max_output_bytes)
@@ -506,60 +603,43 @@ class GitClient:
 
         deadline = time.monotonic() + self.timeout
         chunks: list[bytes] = []
-        total_bytes = 0
-        exceeded_limit = False
+        exceeded_limit = threading.Event()
+        stopped_early = threading.Event()
+        read_error: list[BaseException] = []
+
+        def _terminate(proc: subprocess.Popen[bytes]) -> None:
+            try:
+                if proc.poll() is None:
+                    if os.name != "nt" and hasattr(os, "killpg"):
+                        try:
+                            os.killpg(proc.pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                        except OSError:
+                            proc.kill()
+                    else:
+                        proc.kill()
+            except OSError:
+                pass
+            try:
+                proc.wait(timeout=2.0)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+
+        popen_kwargs: dict[str, object] = {
+            "cwd": self.cwd,
+            "env": self._environment(),
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.DEVNULL,
+            "shell": False,
+        }
+        if os.name != "nt":
+            popen_kwargs["start_new_session"] = True
+        elif hasattr(subprocess, "CREATE_NEW_PROCESS_GROUP"):
+            popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
 
         try:
-            with subprocess.Popen(
-                command,
-                cwd=self.cwd,
-                env=self._environment(),
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-                shell=False,
-            ) as process:
-                assert process.stdout is not None
-                selector = selectors.DefaultSelector()
-                try:
-                    selector.register(process.stdout, selectors.EVENT_READ)
-                    while True:
-                        remaining = deadline - time.monotonic()
-                        if remaining <= 0:
-                            process.kill()
-                            process.wait()
-                            raise GitTimeoutError("Git command timed out")
-
-                        events = selector.select(timeout=remaining)
-                        if not events:
-                            process.kill()
-                            process.wait()
-                            raise GitTimeoutError("Git command timed out")
-
-                        data = os.read(process.stdout.fileno(), _READ_CHUNK_BYTES)
-                        if not data:
-                            break
-                        total_bytes += len(data)
-                        if total_bytes > byte_limit:
-                            exceeded_limit = True
-                            process.kill()
-                            process.wait()
-                            break
-                        chunks.append(data)
-                finally:
-                    selector.close()
-
-                if exceeded_limit:
-                    raise GitOutputLimitError("Git output exceeded configured size limit.")
-
-                remaining = max(0.0, deadline - time.monotonic())
-                try:
-                    returncode = process.wait(timeout=remaining)
-                except subprocess.TimeoutExpired as exc:
-                    process.kill()
-                    process.wait()
-                    raise GitTimeoutError("Git command timed out") from exc
-        except (GitTimeoutError, GitOutputLimitError, GitNotFoundError):
-            raise
+            process = subprocess.Popen(command, **popen_kwargs)  # type: ignore[arg-type]
         except subprocess.TimeoutExpired as exc:
             raise GitTimeoutError("Git command timed out") from exc
         except FileNotFoundError as exc:
@@ -567,10 +647,93 @@ class GitClient:
         except OSError as exc:
             raise GitClientError("Git command failed") from exc
 
-        if returncode not in allowed_returncodes:
+        assert process.stdout is not None
+        stdout_pipe = process.stdout
+
+        def _reader() -> None:
+            total_bytes = 0
+            try:
+                while True:
+                    chunk_size = (
+                        min(_READ_CHUNK_BYTES, byte_limit - total_bytes)
+                        if stop_at_limit
+                        else _READ_CHUNK_BYTES
+                    )
+                    if stop_at_limit and chunk_size <= 0:
+                        stopped_early.set()
+                        _terminate(process)
+                        break
+                    data = stdout_pipe.read(chunk_size)
+                    if not data:
+                        break
+                    total_bytes += len(data)
+                    if total_bytes > byte_limit:
+                        if stop_at_limit:
+                            chunks.append(data[: byte_limit - (total_bytes - len(data))])
+                            stopped_early.set()
+                        else:
+                            exceeded_limit.set()
+                        _terminate(process)
+                        break
+                    chunks.append(data)
+                    if stop_at_limit and total_bytes >= byte_limit:
+                        stopped_early.set()
+                        _terminate(process)
+                        break
+            except OSError as exc:
+                if not exceeded_limit.is_set() and not stopped_early.is_set():
+                    read_error.append(exc)
+            except BaseException as exc:
+                read_error.append(exc)
+
+        reader = threading.Thread(target=_reader, daemon=True)
+        reader.start()
+
+        try:
+            remaining = max(0.0, deadline - time.monotonic())
+            reader.join(timeout=remaining)
+            if reader.is_alive():
+                _terminate(process)
+                reader.join(timeout=0.5)
+                raise GitTimeoutError("Git command timed out")
+
+            if exceeded_limit.is_set():
+                _terminate(process)
+                raise GitOutputLimitError("Git output exceeded configured size limit.")
+
+            if read_error:
+                _terminate(process)
+                raise GitClientError("Git command failed") from read_error[0]
+
+            if stopped_early.is_set():
+                _terminate(process)
+                returncode = 0
+            else:
+                remaining = max(0.0, deadline - time.monotonic())
+                try:
+                    returncode = process.wait(timeout=remaining)
+                except subprocess.TimeoutExpired as exc:
+                    _terminate(process)
+                    raise GitTimeoutError("Git command timed out") from exc
+        except (GitTimeoutError, GitOutputLimitError, GitNotFoundError, GitClientError):
+            _terminate(process)
+            raise
+        finally:
+            if process.poll() is None:
+                _terminate(process)
+            reader.join(timeout=0.2)
+            if not reader.is_alive():
+                try:
+                    stdout_pipe.close()
+                except OSError:
+                    pass
+
+        if not stopped_early.is_set() and returncode not in allowed_returncodes:
             raise GitClientError("Git command failed")
 
         raw_stdout = b"".join(chunks)
+        if decode_errors == "latin-1":
+            return returncode, raw_stdout.decode("latin-1")
         try:
             stdout = raw_stdout.decode("utf-8", errors=decode_errors)
         except UnicodeDecodeError as exc:
@@ -578,9 +741,15 @@ class GitClient:
         return returncode, stdout
 
     def _environment(self) -> dict[str, str]:
-        env = os.environ.copy()
+        env = {
+            key: value
+            for key, value in os.environ.items()
+            if not key.startswith("GIT_")
+        }
         env["GIT_LITERAL_PATHSPECS"] = "1"
         env["GIT_TERMINAL_PROMPT"] = "0"
         env["GIT_PAGER"] = "cat"
-        env.pop("GIT_EXTERNAL_DIFF", None)
+        env["GIT_CONFIG_NOSYSTEM"] = "1"
+        env["GIT_CONFIG_GLOBAL"] = os.devnull
+        env["GIT_OPTIONAL_LOCKS"] = "0"
         return env

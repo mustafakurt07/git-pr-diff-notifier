@@ -157,6 +157,8 @@ class PullRequestReport:
     files: tuple[FileChange, ...]
     detail_enabled: bool
     commit_message: str | None = None
+    include_authors: bool | None = None
+    include_commit_messages: bool | None = None
     policy_findings: tuple[ReportPolicyFinding, ...] = ()
     overall_severity: str | None = None
     blocking_violation: bool = False
